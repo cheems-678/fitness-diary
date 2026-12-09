@@ -20,9 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -39,9 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,10 +64,15 @@ private val PagePadding = 20.dp
 private data class ScreenRoute(val page: Int, val draft: EditorDraft? = null)
 
 @Composable
-fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
+fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLandscape: (Boolean) -> Unit = {}) {
     SketchTheme {
         var introVisible by remember { mutableStateOf(playIntro) }
         var tab by rememberSaveable { mutableIntStateOf(0) }
+        var days by rememberSaveable { mutableStateOf<Int?>(30) }
+        var chart by rememberSaveable(stateSaver = ChartView.Saver) { mutableStateOf(ChartView()) }
+        var chartExpanded by rememberSaveable { mutableStateOf(false) }
+        var chartRecord by rememberSaveable { mutableStateOf<String?>(null) }
+        val trendScroll = rememberLazyListState()
         var deleting by remember { mutableStateOf<String?>(null) }
         var viewer by remember { mutableStateOf<ViewerRequest?>(null) }
         val snackbar = remember { SnackbarHostState() }
@@ -80,10 +87,44 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
         fun pickDate() { choosingDate = true }
 
         LaunchedEffect(model) { model.messages.collect { snackbar.showSnackbar(it) } }
+        LaunchedEffect(chartExpanded) { requestChartLandscape(chartExpanded) }
         BackHandler(enabled = model.busy || editor != null) { if (!model.busy) model.requestClose() }
 
-        Box(Modifier.fillMaxSize().background(Paper)) {
-            SketchBackground(if (editor != null) 1 else tab)
+        if (chartExpanded) {
+            val chartToday = LocalDate.now()
+            val chartEntries = remember(model.records, days, chartToday) { model.records.weightEntries(days, chartToday) }
+            fun closeChartPage() {
+                if (chartRecord != null) chartRecord = null else chartExpanded = false
+            }
+            BackHandler { closeChartPage() }
+            val record = model.records.find { it.entry.date == chartRecord }
+            ChartExplorer(
+                entries = chartEntries, view = chart,
+                onViewChange = { edit -> chart = edit(chart) }, recordDate = chartRecord, record = record,
+                loading = !model.loaded, loadError = model.loadError, onRetry = model::retryLoading,
+                onBack = ::closeChartPage, onOpenRecord = { chartRecord = it },
+                onEdit = { date ->
+                    chartRecord = null
+                    chartExpanded = false
+                    model.openEditor(date)
+                },
+                photoFile = model.repository::photoFile,
+                onPhoto = { clicked, index ->
+                    viewer = ViewerRequest(clicked.orderedPhotos.map { DraftPhoto(it.id, model.repository.photoFile(it)) }, index, clicked.entry.date)
+                },
+            )
+            viewer?.let { request -> PhotoViewer(request) { viewer = null } }
+            return@SketchTheme
+        }
+
+        GlassBackdropHost(
+            scene = if (editor != null) 1 else tab,
+            modifier = Modifier.fillMaxSize().background(Paper),
+        ) {
+            SketchBackground(
+                scene = if (editor != null) 1 else tab,
+                animateTrend = route.page == 0 && !introVisible,
+            )
             Scaffold(
                 modifier = if (introVisible) Modifier.clearAndSetSemantics {} else Modifier,
                 containerColor = Color.Transparent,
@@ -93,29 +134,51 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
                         title = {
                             Column {
                                 Text(if (editor != null) "每日记录" else when (tab) { 0 -> "健身日记"; 1 -> "我的记录"; else -> "设置与备份" }, fontFamily = Handwriting, fontSize = 28.sp, lineHeight = 34.sp)
-                                if (editor == null) Text(when(tab) { 0 -> "一点一滴，看见自己的变化"; 1 -> "记录身体，也记录心情"; else -> "把你的记录，好好留在身边" }, fontSize = 12.sp, lineHeight = 18.sp, color = Muted)
+                                if (editor == null && tab != 0) Text(if (tab == 1) "记录身体，也记录心情" else "把你的记录，好好留在身边", fontSize = 12.sp, lineHeight = 18.sp, color = Muted)
                             }
                         },
-                        navigationIcon = { if (editor != null) IconButton(onClick = model::requestClose, enabled = !model.busy) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") } },
-                        actions = {
-                            if (editor != null) TextButton(onClick = model::save, enabled = !model.busy) { Text("保存", fontWeight = FontWeight.Bold) }
-                            else if (tab != 2) IconButton(onClick = ::pickDate, enabled = model.loaded && !model.busy) { Icon(Icons.Outlined.CalendarMonth, "选择日期补记") }
+                        navigationIcon = {
+                            if (editor != null) LiquidGlassIconButton(
+                                onClick = model::requestClose,
+                                enabled = !model.busy,
+                                modifier = Modifier.padding(start = 10.dp),
+                            ) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", modifier = Modifier.size(20.dp)) }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper.copy(alpha = .80f)),
+                        actions = {
+                            if (editor != null) LiquidGlassButton(
+                                onClick = model::save,
+                                enabled = !model.busy,
+                                tone = GlassTone.Primary,
+                                compact = true,
+                                modifier = Modifier.padding(end = 12.dp),
+                            ) { Text("保存", fontWeight = FontWeight.Bold) }
+                            else if (tab != 2) LiquidGlassIconButton(
+                                onClick = ::pickDate,
+                                enabled = model.loaded && !model.busy,
+                                modifier = Modifier.padding(end = 12.dp),
+                            ) { Icon(Icons.Outlined.CalendarMonth, "选择日期补记", modifier = Modifier.size(20.dp)) }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper.copy(alpha = .58f)),
                     )
                 },
                 bottomBar = {
-                    if (editor == null) NavigationBar(modifier = Modifier.sketchBorder(), containerColor = Paper.copy(alpha = .84f), tonalElevation = 0.dp) {
-                        listOf("趋势" to Icons.AutoMirrored.Outlined.ShowChart, "日记" to Icons.AutoMirrored.Outlined.MenuBook, "设置" to Icons.Outlined.Settings).forEachIndexed { index, (label, icon) ->
-                            NavigationBarItem(selected = tab == index, onClick = { tab = index }, icon = { Icon(icon, label) }, label = { Text(label) },
-                                colors = NavigationBarItemDefaults.colors(indicatorColor = Ink, selectedIconColor = Paper, selectedTextColor = Ink, unselectedIconColor = Muted, unselectedTextColor = Muted))
-                        }
-                    }
+                    if (editor == null) LiquidGlassNavBar(
+                        items = listOf(
+                            "趋势" to Icons.AutoMirrored.Outlined.ShowChart,
+                            "日记" to Icons.AutoMirrored.Outlined.MenuBook,
+                            "设置" to Icons.Outlined.Settings,
+                        ),
+                        selectedIndex = tab,
+                        onSelect = { tab = it },
+                    )
                 },
                 floatingActionButton = {
-                    if (editor == null && tab != 2 && model.loaded) ExtendedFloatingActionButton(
-                        onClick = { model.openEditor(LocalDate.now().toString()) }, icon = { Icon(Icons.Outlined.Add, "记今天") }, text = { Text("记今天") },
-                        shape = SketchShape, containerColor = Ink, contentColor = Paper)
+                    if (editor == null && tab == 1 && model.loaded) LiquidGlassFab(
+                        onClick = { model.openEditor(LocalDate.now().toString()) },
+                        icon = Icons.Outlined.Add,
+                        iconDescription = "记今天",
+                        text = "记今天",
+                    )
                 },
             ) { padding ->
                 Box(Modifier.padding(padding).fillMaxSize()) {
@@ -129,7 +192,18 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
                         3 -> current.draft?.let { draft -> EditorScreen(draft, model.editorError, model::updateWeight, model::updateNote,
                             { photoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             model::removePhoto, { photos, index -> viewer = ViewerRequest(photos, index, draft.date) }) }
-                        0 -> TrendScreen(model.records) { model.openEditor(LocalDate.now().toString()) }
+                        0 -> TrendScreen(
+                            records = model.records, days = days,
+                            onDaysChange = { nextDays ->
+                                if (days != nextDays) {
+                                    days = nextDays
+                                    chart = ChartView(axes = chart.axes)
+                                }
+                            },
+                            view = chart, onViewChange = { edit -> chart = edit(chart) }, scroll = trendScroll,
+                            onExpand = { chartExpanded = true },
+                            onRecord = { model.openEditor(LocalDate.now().toString()) },
+                        )
                         1 -> RecordsScreen(model.records, model::openEditor, { deleting = it }, { record, index ->
                             viewer = ViewerRequest(record.orderedPhotos.map { DraftPhoto(it.id, model.repository.photoFile(it)) }, index, record.entry.date)
                         }, model.repository::photoFile, ::pickDate)
@@ -142,7 +216,7 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
                 }
             }
             if (model.busy) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .20f)).clickable(enabled = true, onClick = {}), contentAlignment = Alignment.Center) {
-                Surface(modifier = Modifier.sketchBorder(), shape = SketchShape, color = Paper.copy(alpha = .94f)) {
+                Surface(modifier = Modifier.sketchBorder(), shape = SketchShape, color = Paper.copy(alpha = .82f)) {
                     Column(Modifier.padding(30.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
                         CircularProgressIndicator(); Text(model.busyLabel)
                     }
@@ -151,21 +225,45 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
             if (introVisible) LaunchIntro { introVisible = false }
         }
 
-        if (model.confirmClose) AlertDialog(onDismissRequest = model::keepEditing, shape = SketchShape, containerColor = Paper.copy(alpha = .96f),
+        if (model.confirmClose) AlertDialog(onDismissRequest = model::keepEditing, shape = SketchShape, containerColor = Paper.copy(alpha = .85f),
             title = { Text("保留这次修改？") }, text = { Text("这条记录还有未保存的内容。") },
-            confirmButton = { TextButton(onClick = model::keepEditing) { Text("继续编辑") } },
-            dismissButton = { TextButton(onClick = model::closeEditor) { Text("放弃修改") } })
+            confirmButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = model::keepEditing, tone = GlassTone.Primary, compact = true) { Text("继续编辑") }
+                }
+            },
+            dismissButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = model::closeEditor, tone = GlassTone.Clear, compact = true) { Text("放弃修改") }
+                }
+            })
 
-        deleting?.let { date -> AlertDialog(onDismissRequest = { deleting = null }, shape = SketchShape, containerColor = Paper.copy(alpha = .96f), title = { Text("删除这天的记录？") },
+        deleting?.let { date -> AlertDialog(onDismissRequest = { deleting = null }, shape = SketchShape, containerColor = Paper.copy(alpha = .85f), title = { Text("删除这天的记录？") },
             text = { Text("将删除 $date 的体重、感想和应用内照片，相册原图不受影响。") },
-            confirmButton = { TextButton(onClick = { deleting = null; model.delete(date) }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }) }
+            confirmButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = { deleting = null; model.delete(date) }, tone = GlassTone.Danger, compact = true) { Text("删除") }
+                }
+            },
+            dismissButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = { deleting = null }, tone = GlassTone.Clear, compact = true) { Text("取消") }
+                }
+            }) }
 
-        model.pendingRestore?.let { pending -> AlertDialog(onDismissRequest = { if (!model.busy) model.cancelRestore() }, shape = SketchShape, containerColor = Paper.copy(alpha = .96f),
+        model.pendingRestore?.let { pending -> AlertDialog(onDismissRequest = { if (!model.busy) model.cancelRestore() }, shape = SketchShape, containerColor = Paper.copy(alpha = .85f),
             title = { Text("恢复这个备份？") },
             text = { Text("备份校验通过：${pending.records.size} 天记录、${pending.photoCount} 张照片。\n\n恢复将完整替换手机中现有的 ${model.records.size} 天记录。建议先导出当前备份。") },
-            confirmButton = { TextButton(onClick = model::restore, enabled = !model.busy) { Text("确认替换并恢复") } },
-            dismissButton = { TextButton(onClick = model::cancelRestore, enabled = !model.busy) { Text("取消") } }) }
+            confirmButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = model::restore, enabled = !model.busy, tone = GlassTone.Primary, compact = true) { Text("确认替换并恢复") }
+                }
+            },
+            dismissButton = {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassButton(onClick = model::cancelRestore, enabled = !model.busy, tone = GlassTone.Clear, compact = true) { Text("取消") }
+                }
+            }) }
 
         viewer?.let { request -> PhotoViewer(request) { viewer = null } }
         if (choosingDate) SketchDatePicker(onDismiss = { choosingDate = false }) { date -> choosingDate = false; model.openEditor(date.toString()) }
@@ -173,19 +271,32 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false) {
 }
 
 @Composable
-private fun TrendScreen(records: List<EntryWithPhotos>, onRecord: () -> Unit) {
-    var days by rememberSaveable { mutableStateOf<Int?>(30) }
+private fun TrendScreen(
+    records: List<EntryWithPhotos>, days: Int?, onDaysChange: (Int?) -> Unit,
+    view: ChartView, onViewChange: ((ChartView) -> ChartView) -> Unit,
+    scroll: LazyListState, onExpand: () -> Unit, onRecord: () -> Unit,
+) {
     val today = LocalDate.now()
-    val allWeights = records.weightEntries(null, today)
+    val allWeights = remember(records, today) { records.weightEntries(null, today) }
+    val weights = remember(records, days, today) { records.weightEntries(days, today) }
     val latest = allWeights.lastOrNull()
-    val previous = allWeights.dropLast(1).lastOrNull()
-    LazyColumn(contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 14.dp, bottom = 110.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    val previous = allWeights.getOrNull(allWeights.lastIndex - 1)
+    LazyColumn(state = scroll, contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 14.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             SketchCard {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("最近体重", color = Ink, fontFamily = Handwriting, fontSize = 18.sp)
-                        Icon(Icons.Outlined.MonitorWeight, null, tint = Ink)
+                        LiquidGlassButton(
+                            onClick = onRecord,
+                            tone = GlassTone.Clear,
+                            compact = true,
+                            modifier = Modifier.semantics { contentDescription = "记今天" },
+                        ) {
+                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("记今天")
+                        }
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(latest?.weightHundredths?.let(WeightFormat::display) ?: "—", fontSize = 42.sp, fontWeight = FontWeight.Bold, color = Ink)
@@ -196,31 +307,33 @@ private fun TrendScreen(records: List<EntryWithPhotos>, onRecord: () -> Unit) {
                 }
             }
         }
-        item { Spacer(Modifier.height(60.dp)) }
+        item { Spacer(Modifier.height(36.dp)) }
         item {
             SectionHeading("体重变化", "每一条记录都算数")
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(7 to "7 天", 30 to "30 天", 90 to "90 天", null to "全部").forEach { (value, label) ->
-                    FilterChip(selected = days == value, onClick = { days = value }, label = { Text(label) }, modifier = Modifier.weight(1f), shape = SketchShape,
-                        colors = FilterChipDefaults.filterChipColors(containerColor = Paper.copy(alpha = .78f), labelColor = Ink,
-                            selectedContainerColor = Ink, selectedLabelColor = Paper))
+                    LiquidGlassChip(
+                        selected = days == value,
+                        onClick = { onDaysChange(value) },
+                        label = label,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
             Spacer(Modifier.height(12.dp))
-            WeightChart(records.weightEntries(days, today))
+            WeightChart(weights, view, onViewChange,
+                expanded = false, onExpand = onExpand, onOpenRecord = {})
         }
         item {
             val hasToday = records.any { it.entry.date == today.toString() }
-            SketchCard(onClick = onRecord) {
-                Row(Modifier.padding(20.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Icon(if (hasToday) Icons.Outlined.CheckCircle else Icons.Outlined.EditNote, null, tint = Ink, modifier = Modifier.size(30.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(if (hasToday) "今天已留下记录" else "今天感觉怎么样？", fontWeight = FontWeight.Bold)
-                        Text(if (hasToday) "点击查看或继续补充" else "写点感想，拍下此刻的自己", color = Muted, fontSize = 12.sp)
-                    }
-                    Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
+            LiquidGlassActionCard(onClick = onRecord) {
+                Icon(if (hasToday) Icons.Outlined.CheckCircle else Icons.Outlined.EditNote, null, tint = Ink, modifier = Modifier.size(28.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (hasToday) "今天已留下记录" else "今天感觉怎么样？", fontWeight = FontWeight.Bold)
+                    Text(if (hasToday) "点击查看或继续补充" else "写点感想，拍下此刻的自己", color = Muted, fontSize = 12.sp)
                 }
+                Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
             }
         }
     }
@@ -237,7 +350,7 @@ private fun RecordsScreen(records: List<EntryWithPhotos>, onEdit: (String) -> Un
         itemsIndexed(records, key = { _, item -> item.entry.date }) { index, record ->
             val date = LocalDate.parse(record.entry.date)
             if (index == 0 || records[index - 1].entry.date.take(7) != record.entry.date.take(7)) {
-                Text("${date.year} 年 ${date.monthValue} 月", Modifier.padding(top = 12.dp, bottom = 12.dp).background(Paper.copy(alpha = .66f), SketchShape).padding(horizontal = 10.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = Muted)
+                Text("${date.year} 年 ${date.monthValue} 月", Modifier.padding(top = 12.dp, bottom = 12.dp).background(Paper.copy(alpha = .58f), SketchShape).padding(horizontal = 10.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = Muted)
             }
             SketchCard() {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -257,9 +370,11 @@ private fun RecordsScreen(records: List<EntryWithPhotos>, onEdit: (String) -> Un
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(if (record.photos.isEmpty()) "每日记录" else "${record.photos.size} 张照片", color = Muted, fontSize = 12.sp)
-                        Row {
-                            TextButton(onClick = { onEdit(record.entry.date) }) { Text("查看 / 编辑") }
-                            IconButton(onClick = { onDelete(record.entry.date) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Outlined.DeleteOutline, "删除 ${record.entry.date} 的记录", tint = Muted, modifier = Modifier.size(20.dp)) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            LiquidGlassButton(onClick = { onEdit(record.entry.date) }, tone = GlassTone.Clear, compact = true) { Text("查看 / 编辑") }
+                            LiquidGlassIconButton(onClick = { onDelete(record.entry.date) }, tone = GlassTone.Clear, size = 40.dp) {
+                                Icon(Icons.Outlined.DeleteOutline, "删除 ${record.entry.date} 的记录", tint = Muted, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -272,7 +387,7 @@ private fun RecordsScreen(records: List<EntryWithPhotos>, onEdit: (String) -> Un
 private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) -> Unit, onNote: (String) -> Unit,
     onAddPhoto: () -> Unit, onRemovePhoto: (String) -> Unit, onViewPhoto: (List<DraftPhoto>, Int) -> Unit) {
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(PagePadding), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        Surface(modifier = Modifier.sketchBorder(), color = Paper.copy(alpha = .72f), shape = SketchShape) {
+        Surface(modifier = Modifier.sketchBorder(), color = Paper.copy(alpha = .56f), shape = SketchShape) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.CalendarToday, null, tint = Ink, modifier = Modifier.size(18.dp))
                 Text(LocalDate.parse(draft.date).format(DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")), color = Ink, fontWeight = FontWeight.Medium)
@@ -299,22 +414,31 @@ private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) 
                         Box(Modifier.weight(1f).aspectRatio(.8f).clip(RoundedCornerShape(14.dp)).background(Paper.copy(alpha = .72f))) {
                             AsyncImage(model = photo.file, contentDescription = "第 ${rowIndex * 3 + columnIndex + 1} 张照片，点击查看大图", contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().clickable { onViewPhoto(draft.photos, rowIndex * 3 + columnIndex) })
-                            IconButton(onClick = { onRemovePhoto(photo.id) }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(30.dp).background(Color.Black.copy(alpha = .55f), CircleShape)) {
-                                Icon(Icons.Outlined.Close, "移除这张照片", tint = Color.White, modifier = Modifier.size(18.dp))
+                            LiquidGlassIconButton(
+                                onClick = { onRemovePhoto(photo.id) },
+                                tone = GlassTone.DarkOverlay,
+                                size = 32.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                            ) {
+                                Icon(Icons.Outlined.Close, "移除这张照片", tint = Color.White, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            OutlinedButton(onClick = onAddPhoto, modifier = Modifier.fillMaxWidth().height(52.dp), shape = SketchShape,
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = Paper.copy(alpha = .74f), contentColor = Ink)) {
-                Icon(Icons.Outlined.AddPhotoAlternate, null); Spacer(Modifier.width(8.dp)); Text("从相册添加照片")
+            LiquidGlassButton(
+                onClick = onAddPhoto,
+                tone = GlassTone.Clear,
+                cornerRadius = 18.dp,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Icon(Icons.Outlined.AddPhotoAlternate, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("从相册添加照片")
             }
-            Text("添加后会保存一份照片副本，不影响相册原图。", Modifier.fillMaxWidth().background(Paper.copy(alpha = .72f), SketchShape).padding(10.dp), color = Muted, fontSize = 12.sp)
         }
         error?.let { Text(it, Modifier.fillMaxWidth().background(Paper.copy(alpha = .82f), SketchShape).padding(10.dp), color = MaterialTheme.colorScheme.error) }
-        Text("体重、感想和照片至少填写一项；完成后点击右上角“保存”。", Modifier.fillMaxWidth().background(Paper.copy(alpha = .72f), SketchShape).padding(10.dp), color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(12.dp))
     }
 }
@@ -341,24 +465,22 @@ private fun SettingsScreen(recordCount: Int, photoCount: Int, onExport: () -> Un
                 Text("换手机、卸载应用或清除应用数据前，请先导出备份，并保存到应用以外的位置。备份包含私人照片，请妥善保管。", color = Muted, fontSize = 13.sp, lineHeight = 21.sp)
             }
         }
-        Text("健身日记  ${BuildConfig.VERSION_NAME}\n慢慢记录，慢慢看见变化。", modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Paper.copy(alpha = .72f), SketchShape).padding(12.dp), color = Muted, fontSize = 12.sp, lineHeight = 22.sp)
+        Text("健身日记  ${BuildConfig.VERSION_NAME}\n慢慢记录，慢慢看见变化。", modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Paper.copy(alpha = .60f), SketchShape).padding(12.dp), color = Muted, fontSize = 12.sp, lineHeight = 22.sp)
     }
 }
 
 @Composable
 private fun SettingsAction(icon: ImageVector, title: String, subtitle: String, action: () -> Unit) {
-    SketchCard(onClick = action) {
-        Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Icon(icon, null, tint = Ink)
-            Column(Modifier.weight(1f)) { Text(title, fontFamily = Handwriting, fontSize = 18.sp); Text(subtitle, fontSize = 12.sp, color = Muted) }
-            Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
-        }
+    LiquidGlassActionCard(onClick = action) {
+        Icon(icon, null, tint = Ink)
+        Column(Modifier.weight(1f)) { Text(title, fontFamily = Handwriting, fontSize = 18.sp); Text(subtitle, fontSize = 12.sp, color = Muted) }
+        Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
     }
 }
 
 @Composable
 private fun SectionHeading(title: String, subtitle: String) {
-    Row(Modifier.fillMaxWidth().background(Paper.copy(alpha = .70f), SketchShape).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(Paper.copy(alpha = .54f), SketchShape).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(title, fontSize = 20.sp, fontFamily = Handwriting)
         Text(subtitle, fontSize = 11.sp, color = Muted)
     }
@@ -367,12 +489,12 @@ private fun SectionHeading(title: String, subtitle: String) {
 @Composable
 private fun EmptyState(icon: ImageVector, title: String, subtitle: String, button: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        SketchCard(opacity = .82f) {
+        SketchCard(opacity = .58f) {
         Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, tint = Ink, modifier = Modifier.size(56.dp))
         Spacer(Modifier.height(20.dp)); Text(title, fontSize = 20.sp, fontFamily = Handwriting)
         Spacer(Modifier.height(10.dp)); Text(subtitle, color = Muted, fontSize = 13.sp)
-        Spacer(Modifier.height(24.dp)); FilledTonalButton(onClick = onClick) { Text(button) }
+        Spacer(Modifier.height(24.dp)); LiquidGlassButton(onClick = onClick, tone = GlassTone.Primary) { Text(button) }
         }
         }
     }
@@ -389,8 +511,12 @@ private fun PhotoViewer(request: ViewerRequest, onClose: () -> Unit) {
                 AsyncImage(model = request.photos[page].file, contentDescription = "${request.date} 第 ${page + 1} 张照片", contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(vertical = 72.dp))
             }
-            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "关闭照片", tint = Color.White) }
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                    LiquidGlassIconButton(onClick = onClose, tone = GlassTone.DarkOverlay, size = 42.dp) {
+                        Icon(Icons.Outlined.Close, "关闭照片", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
                 Text(request.date, color = Color.White, modifier = Modifier.weight(1f))
                 Text("${pager.currentPage + 1} / ${request.photos.size}", color = Color.White, modifier = Modifier.padding(end = 12.dp))
             }

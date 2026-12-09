@@ -1,6 +1,7 @@
 package cn.wangguanwen.fitnessdiary
 
 import android.animation.ValueAnimator
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,6 +22,12 @@ class MainActivity : ComponentActivity() {
             restoringScreen = savedInstanceState != null,
             animationsEnabled = ValueAnimator.areAnimatorsEnabled(),
         )
-        setContent { DiaryApp(model, playIntro = playIntro) }
+        setContent {
+            DiaryApp(model, playIntro = playIntro) { expanded ->
+                val orientation = if (expanded) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (requestedOrientation != orientation) requestedOrientation = orientation
+            }
+        }
     }
 }

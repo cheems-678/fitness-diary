@@ -20,5 +20,5 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Third-party artwork and fonts are excluded from this MIT grant.
-See 文档/第三方素材.md and app/src/main/assets/licenses/OFL-WenKai.txt.
+Third-party artwork, fonts, and the HALOFLUX-adapted charcoal speck logic are excluded from this MIT grant.
+See 文档/第三方素材.md, app/src/main/assets/licenses/OFL-WenKai.txt, and app/src/main/assets/licenses/HALOFLUX.txt.

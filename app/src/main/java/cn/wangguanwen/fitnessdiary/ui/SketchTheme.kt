@@ -28,9 +28,11 @@ import cn.wangguanwen.fitnessdiary.R
 
 internal val Paper = Color(0xFFF5F0E6)
 internal val Ink = Color(0xFF282520)
-internal val Muted = Color(0xFF555047)
+internal val Muted = Color(0xFF443E35)
 internal val Pencil = Color(0xFF777067)
 internal val Handwriting = FontFamily(Font(R.font.wenkai_regular))
+internal const val CardPaperOpacity = .49f
+internal const val ChartPaperOpacity = .62f
 
 /** A stable pencil outline: it never changes with recomposition or chart values. */
 private fun paperPath(size: Size, density: Float, inset: Float = 0f): Path {
@@ -71,18 +73,24 @@ internal fun Modifier.sketchBorder() = drawWithCache {
 @Composable
 internal fun SketchCard(
     modifier: Modifier = Modifier,
-    opacity: Float = .66f,
+    opacity: Float = CardPaperOpacity,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (onClick == null) Surface(modifier.sketchBorder(), shape = SketchShape, color = Paper.copy(alpha = opacity), contentColor = Ink) { Column(content = content) }
-    else Surface(onClick = onClick, modifier = modifier.sketchBorder(), shape = SketchShape, color = Paper.copy(alpha = opacity), contentColor = Ink) { Column(content = content) }
+    val paper = Brush.horizontalGradient(
+        0f to Paper.copy(alpha = (opacity + .14f).coerceAtMost(1f)),
+        .48f to Paper.copy(alpha = opacity),
+        1f to Paper.copy(alpha = opacity),
+    )
+    val frame = modifier.background(paper, SketchShape).sketchBorder()
+    if (onClick == null) Surface(frame, shape = SketchShape, color = Color.Transparent, contentColor = Ink) { Column(content = content) }
+    else Surface(onClick = onClick, modifier = frame, shape = SketchShape, color = Color.Transparent, contentColor = Ink) { Column(content = content) }
 }
 
 @Composable
 internal fun sketchFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = Paper.copy(alpha = .74f), unfocusedContainerColor = Paper.copy(alpha = .66f),
-    errorContainerColor = Paper.copy(alpha = .74f), focusedBorderColor = Ink, unfocusedBorderColor = Pencil,
+    focusedContainerColor = Paper.copy(alpha = .64f), unfocusedContainerColor = Paper.copy(alpha = .56f),
+    errorContainerColor = Paper.copy(alpha = .68f), focusedBorderColor = Ink, unfocusedBorderColor = Pencil,
 )
 
 @Composable
@@ -113,15 +121,22 @@ internal fun SketchTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-internal fun SketchBackground(scene: Int) {
+internal fun SketchBackground(scene: Int, animateTrend: Boolean = false) {
     Crossfade(targetState = scene, animationSpec = tween(360, easing = FastOutSlowInEasing), label = "纸页背景淡化") { page ->
-        Image(
-            painter = painterResource(when (page) { 0 -> R.drawable.bg_trend; 1 -> R.drawable.bg_diary; else -> R.drawable.bg_settings }),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = BiasAlignment(if (page == 2) .1f else 0f, 0f),
-            modifier = Modifier.fillMaxSize(),
-        )
+        val illustration = painterResource(when (page) { 0 -> R.drawable.bg_trend; 1 -> R.drawable.bg_diary; else -> R.drawable.bg_settings })
+        val alignment = BiasAlignment(if (page == 2) .1f else 0f, 0f)
+        Box(Modifier.fillMaxSize()) {
+            Image(
+                painter = illustration,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = alignment,
+                modifier = Modifier.matchParentSize(),
+            )
+            if (page == 0 && animateTrend) {
+                TrendAtmosphere(illustration.intrinsicSize, alignment, Modifier.matchParentSize())
+            }
+        }
     }
     // The drawing stays sharp; only the text near the system bars gets a light paper wash.
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Paper.copy(alpha = .16f), Color.Transparent, Color.Transparent, Paper.copy(alpha = .18f)))))
