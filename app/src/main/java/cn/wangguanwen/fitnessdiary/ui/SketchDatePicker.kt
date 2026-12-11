@@ -23,8 +23,8 @@ internal fun SketchDatePicker(onDismiss: () -> Unit, onSelect: (LocalDate) -> Un
     val state = rememberDatePickerState(initialSelectedDateMillis = today.toEpochDay() * 86_400_000L,
         yearRange = 1900..today.year, selectableDates = selectable)
     val selected = state.selectedDateMillis?.let { LocalDate.ofEpochDay(Math.floorDiv(it, 86_400_000L)) }
-    DatePickerDialog(onDismissRequest = onDismiss, shape = SketchShape,
-        colors = DatePickerDefaults.colors(containerColor = Paper.copy(alpha = .85f)),
+    DatePickerDialog(onDismissRequest = onDismiss, shape = PanelShape,
+        colors = DatePickerDefaults.colors(containerColor = Paper.copy(alpha = .88f)),
         confirmButton = {
             CompositionLocalProvider(LocalGlassBackdrop provides null) {
                 LiquidGlassButton(onClick = { selected?.let(onSelect) }, enabled = selected != null, tone = GlassTone.Primary, compact = true) { Text("记录这一天") }

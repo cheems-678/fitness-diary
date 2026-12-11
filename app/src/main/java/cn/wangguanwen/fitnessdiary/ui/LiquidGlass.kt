@@ -20,7 +20,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -70,12 +69,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val GLASS_STEP_NANOS = 33_000_000L
-private const val SHEEN_CYCLE_SECONDS = 7.2f
-private const val SHEEN_SWEEP_SECONDS = 1.6f
-
 internal enum class GlassTone(val shaderCode: Float) {
-    /** Warm clear paper-tinted liquid glass for secondary / default controls. */
+    /** Warm clear paper-tinted liquid glass for secondary / default pill buttons. */
     Clear(0f),
     /** Smoked charcoal ink glass for primary actions and active selections. */
     Primary(1f),
@@ -83,6 +78,10 @@ internal enum class GlassTone(val shaderCode: Float) {
     Danger(2f),
     /** Dark translucent glass for overlays above photos and dark media viewers. */
     DarkOverlay(3f),
+    /** Refined warm liquid glass panel for square-cornered cards, headers, and fields. */
+    Panel(4f),
+    /** Slightly firmer liquid glass panel for high-contrast weight charts. */
+    ChartPanel(5f),
 }
 
 internal class GlassBackdropState(context: Context) {
@@ -143,7 +142,6 @@ internal class GlassBackdropState(context: Context) {
 
 internal val LocalGlassBackdrop = compositionLocalOf<GlassBackdropState?> { null }
 internal val LocalGlassMotionEnabled = compositionLocalOf { true }
-internal val LocalGlassSheen = compositionLocalOf<() -> Float> { { 0f } }
 
 @Composable
 internal fun GlassBackdropHost(
@@ -156,7 +154,6 @@ internal fun GlassBackdropHost(
     backdrop.updateScene(scene)
 
     val motionEnabled = remember { mutableStateOf(true) }
-    val sheenPhase = remember { mutableFloatStateOf(0f) }
 
     LifecycleResumeEffect(context) {
         val resolver = context.contentResolver
@@ -164,7 +161,6 @@ internal fun GlassBackdropHost(
         fun refresh() {
             val platformDefault = if (ValueAnimator.areAnimatorsEnabled()) 1f else 0f
             motionEnabled.value = Settings.Global.getFloat(resolver, animationScale, platformDefault) > 0f
-            if (!motionEnabled.value) sheenPhase.floatValue = 0f
         }
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) = refresh()
@@ -173,40 +169,41 @@ internal fun GlassBackdropHost(
         refresh()
         onPauseOrDispose {
             resolver.unregisterContentObserver(observer)
-            sheenPhase.floatValue = 0f
-        }
-    }
-
-    if (motionEnabled.value) {
-        LaunchedEffect(Unit) {
-            var elapsed = 0f
-            var lastDraw = withInfiniteAnimationFrameNanos { it }
-            while (true) {
-                withInfiniteAnimationFrameNanos { now ->
-                    val delta = now - lastDraw
-                    if (delta >= GLASS_STEP_NANOS) {
-                        elapsed = (elapsed + delta.coerceAtMost(80_000_000L) / 1_000_000_000f) % SHEEN_CYCLE_SECONDS
-                        sheenPhase.floatValue = if (elapsed < SHEEN_SWEEP_SECONDS) {
-                            elapsed / SHEEN_SWEEP_SECONDS
-                        } else {
-                            0f
-                        }
-                        lastDraw = now
-                    }
-                }
-            }
         }
     }
 
     CompositionLocalProvider(
         LocalGlassBackdrop provides backdrop,
         LocalGlassMotionEnabled provides motionEnabled.value,
-        LocalGlassSheen provides { sheenPhase.floatValue },
     ) {
         Box(
             modifier = modifier.onSizeChanged { backdrop.updateRootSize(it) },
             content = content,
         )
+    }
+}
+
+@Composable
+internal fun LiquidGlassPanel(
+    modifier: Modifier = Modifier,
+    tone: GlassTone = GlassTone.Panel,
+    cornerRadius: Dp = 12.dp,
+    refractionDp: Dp = 9.dp,
+    elevated: Boolean = false,
+    contentAlignment: Alignment = Alignment.TopStart,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    LiquidGlassSurfaceBox(
+        modifier = modifier,
+        tone = tone,
+        cornerRadius = cornerRadius,
+        refractionDp = refractionDp,
+        elevated = elevated,
+        contentAlignment = contentAlignment,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides Ink) {
+            content()
+        }
     }
 }
 
@@ -217,30 +214,46 @@ internal fun LiquidGlassButton(
     enabled: Boolean = true,
     tone: GlassTone = GlassTone.Clear,
     compact: Boolean = false,
+    mini: Boolean = false,
     cornerRadius: Dp? = null,
-    contentPadding: PaddingValues = if (compact) {
-        PaddingValues(horizontal = 14.dp, vertical = 7.dp)
-    } else {
-        PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+    contentPadding: PaddingValues = when {
+        mini -> PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+        compact -> PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+        else -> PaddingValues(horizontal = 20.dp, vertical = 12.dp)
     },
     content: @Composable RowScope.() -> Unit,
 ) {
     LiquidGlassContainer(
         onClick = onClick,
         modifier = modifier.defaultMinSize(
-            minWidth = if (compact) 56.dp else 72.dp,
-            minHeight = if (compact) 38.dp else 48.dp,
+            minWidth = when {
+                mini -> 40.dp
+                compact -> 56.dp
+                else -> 72.dp
+            },
+            minHeight = when {
+                mini -> 28.dp
+                compact -> 38.dp
+                else -> 48.dp
+            },
         ),
         enabled = enabled,
         tone = tone,
         cornerRadius = cornerRadius,
         pressedScale = 0.955f,
-        refractionDp = if (compact) 13.dp else 16.dp,
+        refractionDp = when {
+            mini -> 10.dp
+            compact -> 13.dp
+            else -> 16.dp
+        },
         role = Role.Button,
     ) {
         ProvideTextStyle(
-            if (compact) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
-            else MaterialTheme.typography.labelLarge
+            when {
+                mini -> MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                compact -> MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
+                else -> MaterialTheme.typography.labelLarge
+            }
         ) {
             Row(
                 modifier = Modifier.padding(contentPadding),
@@ -354,10 +367,10 @@ internal fun LiquidGlassActionCard(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         enabled = enabled,
-        tone = GlassTone.Clear,
-        cornerRadius = 20.dp,
+        tone = GlassTone.Panel,
+        cornerRadius = 12.dp,
         pressedScale = 0.978f,
-        refractionDp = 16.dp,
+        refractionDp = 10.dp,
         role = Role.Button,
     ) {
         Row(
@@ -521,9 +534,8 @@ private fun LiquidGlassContainer(
     )
 
     val contentColor = when (tone) {
-        GlassTone.Clear -> Ink
-        GlassTone.Primary -> Paper
-        GlassTone.Danger -> Paper
+        GlassTone.Clear, GlassTone.Panel, GlassTone.ChartPanel -> Ink
+        GlassTone.Primary, GlassTone.Danger -> Paper
         GlassTone.DarkOverlay -> Color.White
     }.let { if (enabled) it else it.copy(alpha = .45f) }
 
@@ -574,12 +586,12 @@ private fun LiquidGlassSurfaceBox(
     cornerRadius: Dp?,
     refractionDp: Dp,
     elevated: Boolean,
+    contentAlignment: Alignment = Alignment.Center,
     pressAmount: () -> Float = { 0f },
     touchPosition: () -> Offset = { Offset.Unspecified },
     content: @Composable BoxScope.() -> Unit,
 ) {
     val backdrop = LocalGlassBackdrop.current
-    val sheenProvider = LocalGlassSheen.current
     val rootOrigin = remember { mutableStateOf(Offset.Zero) }
     val agslRenderer = remember { createAgslRendererOrNull() }
 
@@ -606,11 +618,11 @@ private fun LiquidGlassSurfaceBox(
                 onDrawBehind {
                     if (size.width <= 1f || size.height <= 1f) return@onDrawBehind
 
-                    // Grounded optical shadow strictly outside the translucent pill interior
                     val shadowAlpha = when {
                         tone == GlassTone.DarkOverlay -> .22f
                         tone == GlassTone.Primary && elevated -> .24f
                         tone == GlassTone.Primary -> .16f
+                        tone == GlassTone.Panel || tone == GlassTone.ChartPanel -> if (elevated) .13f else .08f
                         elevated -> .14f
                         else -> .09f
                     }
@@ -633,7 +645,6 @@ private fun LiquidGlassSurfaceBox(
                     val touch = touchPosition().let { pos ->
                         if (pos == Offset.Unspecified) Offset(size.width * .5f, size.height * .5f) else pos
                     }
-                    val sheen = sheenProvider()
 
                     val backdropShader = if (tone != GlassTone.DarkOverlay) backdrop?.currentShader() else null
                     val drewWithAgsl = if (
@@ -648,7 +659,6 @@ private fun LiquidGlassSurfaceBox(
                             cornerRadiusPx = radiusPx,
                             pressAmount = press,
                             touchPos = touch,
-                            sheenPhase = sheen,
                             tone = tone,
                             refractionPx = refractionPx,
                         )
@@ -663,12 +673,11 @@ private fun LiquidGlassSurfaceBox(
                             tone = tone,
                             press = press,
                             touch = touch,
-                            sheen = sheen,
                         )
                     }
                 }
             },
-        contentAlignment = Alignment.Center,
+        contentAlignment = contentAlignment,
         content = content,
     )
 }
@@ -679,36 +688,50 @@ private fun DrawScope.drawFallbackGlass(
     tone: GlassTone,
     press: Float,
     touch: Offset,
-    sheen: Float,
 ) {
     val bodyBrush = when (tone) {
         GlassTone.Clear -> Brush.verticalGradient(
-            0f to Color(0xD6FBF8F1),
-            0.48f to Color(0x9EF5F0E6),
-            1f to Color(0xBCE8E0D1),
+            0f to Color(0x9CFBF8F1),
+            0.48f to Color(0x6EF5F0E6),
+            1f to Color(0x82E8E0D1),
+        )
+        GlassTone.Panel -> Brush.verticalGradient(
+            0f to Color(0x7AF9F5EC),
+            0.52f to Color(0x5CF5F0E6),
+            1f to Color(0x6CECE4D7),
+        )
+        GlassTone.ChartPanel -> Brush.verticalGradient(
+            0f to Color(0x96FAF6EE),
+            0.52f to Color(0x7AF5F0E6),
+            1f to Color(0x8AEFE8DB),
         )
         GlassTone.Primary -> Brush.verticalGradient(
-            0f to Color(0xE03A3630),
-            0.5f to Color(0xEB282520),
-            1f to Color(0xF21E1B17),
+            0f to Color(0xBD3A3630),
+            0.5f to Color(0xC9282520),
+            1f to Color(0xD11E1B17),
         )
         GlassTone.Danger -> Brush.verticalGradient(
-            0f to Color(0xDEBA3F3B),
-            1f to Color(0xEB8F2725),
+            0f to Color(0xB8BA3F3B),
+            1f to Color(0xC48F2725),
         )
         GlassTone.DarkOverlay -> Brush.verticalGradient(
-            0f to Color(0xB82A2723),
-            1f to Color(0xCC181614),
+            0f to Color(0x8F2A2723),
+            1f to Color(0xA3181614),
         )
     }
     drawPath(pillPath, brush = bodyBrush)
 
     clipPath(pillPath) {
-        // Curved upper glass dome specular reflection
-        val domeHeight = size.height * 0.56f
+        val isPanel = tone == GlassTone.Panel || tone == GlassTone.ChartPanel
+        val domeHeight = if (isPanel) min(size.height * 0.28f, 44.dp.toPx()) else size.height * 0.56f
+        val domeAlpha = when {
+            tone == GlassTone.Clear -> .46f
+            isPanel -> .30f
+            else -> .22f
+        }
         drawRect(
             brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (tone == GlassTone.Clear) .46f else .22f),
+                0f to Color.White.copy(alpha = domeAlpha),
                 1f to Color.Transparent,
                 startY = 0f,
                 endY = domeHeight,
@@ -716,27 +739,11 @@ private fun DrawScope.drawFallbackGlass(
             size = Size(size.width, domeHeight),
         )
 
-        // Subtle ambient diagonal liquid sheen sweep
-        if (sheen > 0.001f && sheen < 0.999f) {
-            val centerX = size.width * (sheen * 2.1f - 0.55f)
-            val bandWidth = max(size.width * 0.34f, 44.dp.toPx())
-            drawRect(
-                brush = Brush.linearGradient(
-                    0f to Color.Transparent,
-                    0.5f to Color.White.copy(alpha = if (tone == GlassTone.Clear) .34f else .22f),
-                    1f to Color.Transparent,
-                    start = Offset(centerX - bandWidth, 0f),
-                    end = Offset(centerX + bandWidth, size.height),
-                )
-            )
-        }
-
-        // Touch-reactive caustic bloom
         if (press > 0.01f) {
             val flareRadius = max(size.width, size.height) * 0.65f
             drawCircle(
                 brush = Brush.radialGradient(
-                    0f to Color.White.copy(alpha = (if (tone == GlassTone.Clear) .38f else .28f) * press),
+                    0f to Color.White.copy(alpha = (if (tone == GlassTone.Clear || isPanel) .34f else .28f) * press),
                     1f to Color.Transparent,
                     center = touch,
                     radius = flareRadius,
@@ -747,12 +754,12 @@ private fun DrawScope.drawFallbackGlass(
         }
     }
 
-    // 45-degree Fresnel glass bevel rim stroke
+    val isLight = tone == GlassTone.Clear || tone == GlassTone.Panel || tone == GlassTone.ChartPanel
     val borderBrush = when (tone) {
-        GlassTone.Clear -> Brush.linearGradient(
-            0f to Color.White.copy(alpha = .92f),
-            0.45f to Color(0x66C7BEB0),
-            1f to Color(0x99FFFFFF),
+        GlassTone.Clear, GlassTone.Panel, GlassTone.ChartPanel -> Brush.linearGradient(
+            0f to Color.White.copy(alpha = if (tone == GlassTone.Clear) .92f else .84f),
+            0.45f to Color(0x5CC7BEB0),
+            1f to Color(0x88FFFFFF),
             start = Offset.Zero,
             end = Offset(size.width, size.height),
         )
@@ -771,7 +778,7 @@ private fun DrawScope.drawFallbackGlass(
             end = Offset(size.width, size.height),
         )
     }
-    val strokeWidth = 1.25.dp.toPx()
+    val strokeWidth = (if (tone == GlassTone.Panel || tone == GlassTone.ChartPanel) 1.15.dp else 1.25.dp).toPx()
     drawRoundRect(
         brush = borderBrush,
         topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f),
@@ -780,11 +787,10 @@ private fun DrawScope.drawFallbackGlass(
         style = Stroke(strokeWidth),
     )
 
-    // Delicate outer ink hairline for Clear glass separation on light paper
-    if (tone == GlassTone.Clear) {
+    if (isLight) {
         val hairline = 0.6.dp.toPx()
         drawRoundRect(
-            color = Ink.copy(alpha = .16f),
+            color = Ink.copy(alpha = if (tone == GlassTone.Clear) .16f else .18f),
             topLeft = Offset(hairline / 2f, hairline / 2f),
             size = Size(size.width - hairline, size.height - hairline),
             cornerRadius = CornerRadius((radiusPx - hairline / 2f).coerceAtLeast(0f)),
@@ -810,7 +816,6 @@ private class AgslGlassRenderer {
         cornerRadiusPx: Float,
         pressAmount: Float,
         touchPos: Offset,
-        sheenPhase: Float,
         tone: GlassTone,
         refractionPx: Float,
     ): Boolean = runCatching {
@@ -820,7 +825,6 @@ private class AgslGlassRenderer {
         shader.setFloatUniform("cornerRadius", cornerRadiusPx)
         shader.setFloatUniform("pressAmount", pressAmount)
         shader.setFloatUniform("touchPos", touchPos.x, touchPos.y)
-        shader.setFloatUniform("sheenPhase", sheenPhase)
         shader.setFloatUniform("tone", tone.shaderCode)
         shader.setFloatUniform("refraction", refractionPx)
         paint.shader = shader
@@ -838,7 +842,6 @@ uniform float2 rootOrigin;
 uniform float cornerRadius;
 uniform float pressAmount;
 uniform float2 touchPos;
-uniform float sheenPhase;
 uniform float tone;
 uniform float refraction;
 
@@ -879,7 +882,10 @@ half4 main(float2 fragCoord) {
     }
     float aa = clamp(0.75 - dist, 0.0, 1.0);
 
-    float rimWidth = clamp(min(resolution.x, resolution.y) * 0.38, 10.0, 28.0);
+    bool isPanel = tone >= 3.5;
+    float rimWidth = isPanel
+        ? clamp(min(resolution.x, resolution.y) * 0.16, 10.0, 22.0)
+        : clamp(min(resolution.x, resolution.y) * 0.38, 10.0, 28.0);
     float edge = smoothstep(-rimWidth, 0.0, dist);
     float bevel = edge * edge;
     float2 normal = roundedBoxNormal(p, halfSize, r);
@@ -887,19 +893,20 @@ half4 main(float2 fragCoord) {
     float refractMag = refraction * (1.0 + 0.35 * pressAmount);
     float2 baseScreen = rootOrigin + fragCoord;
     float2 shift = -normal * bevel * refractMag;
-    float2 centerLens = (p / max(halfSize, float2(1.0))) * (-2.2 * (1.0 - edge));
+    float lensCurve = isPanel ? -0.6 : -2.2;
+    float2 centerLens = (p / max(halfSize, float2(1.0))) * (lensCurve * (1.0 - edge));
     float2 samplePos = baseScreen + shift + centerLens;
 
-    float blur = mix(4.2, 1.8, bevel);
+    float blur = isPanel ? mix(4.2, 1.8, bevel) : mix(3.6, 1.5, bevel);
     half3 frosted = sampleBlurred(samplePos, blur);
 
-    float disp = bevel * (1.6 + 1.2 * pressAmount);
+    float disp = bevel * ((isPanel ? 1.1 : 1.6) + 1.2 * pressAmount);
     half chR = backdrop.eval(samplePos - normal * disp).r;
     half chB = backdrop.eval(samplePos + normal * disp).b;
     half3 refracted = half3(
-        mix(frosted.r, chR, half(bevel * 0.42)),
+        mix(frosted.r, chR, half(bevel * (isPanel ? 0.30 : 0.42))),
         frosted.g,
-        mix(frosted.b, chB, half(bevel * 0.42))
+        mix(frosted.b, chB, half(bevel * (isPanel ? 0.30 : 0.42)))
     );
 
     float vGrad = clamp(fragCoord.y / max(resolution.y, 1.0), 0.0, 1.0);
@@ -909,59 +916,69 @@ half4 main(float2 fragCoord) {
         half3 paperTop = half3(0.985, 0.968, 0.935);
         half3 paperBot = half3(0.935, 0.908, 0.855);
         half3 tint = mix(paperTop, paperBot, half(vGrad));
-        glazed = mix(refracted, tint, half(0.42 - 0.10 * bevel + 0.08 * pressAmount));
+        glazed = mix(refracted, tint, half(0.26 - 0.08 * bevel + 0.08 * pressAmount));
         float dome = (1.0 - smoothstep(0.0, 0.55, vGrad)) * (1.0 - bevel * 0.5);
-        glazed += half3(0.11, 0.105, 0.095) * half(dome);
-        alpha = half(0.93);
+        glazed += half3(0.085, 0.082, 0.075) * half(dome);
+        alpha = half(0.88);
     } else if (tone < 1.5) {
         half3 inkTop = half3(0.20, 0.185, 0.165);
         half3 inkBot = half3(0.13, 0.118, 0.104);
         half3 tint = mix(inkTop, inkBot, half(vGrad));
-        glazed = mix(refracted * half(0.48), tint, half(0.70 - 0.14 * bevel));
+        glazed = mix(refracted * half(0.56), tint, half(0.56 - 0.14 * bevel));
         float dome = 1.0 - smoothstep(0.0, 0.50, vGrad);
-        glazed += half3(0.12, 0.115, 0.105) * half(dome);
-        alpha = half(0.96);
+        glazed += half3(0.10, 0.095, 0.088) * half(dome);
+        alpha = half(0.90);
     } else if (tone < 2.5) {
         half3 roseTint = half3(0.66, 0.20, 0.19);
-        glazed = mix(refracted * half(0.55), roseTint, half(0.64 - 0.12 * bevel));
+        glazed = mix(refracted * half(0.62), roseTint, half(0.50 - 0.12 * bevel));
         float dome = 1.0 - smoothstep(0.0, 0.50, vGrad);
-        glazed += half3(0.14, 0.10, 0.10) * half(dome);
-        alpha = half(0.94);
-    } else {
+        glazed += half3(0.12, 0.09, 0.09) * half(dome);
+        alpha = half(0.88);
+    } else if (tone < 3.5) {
         half3 darkTint = half3(0.12, 0.11, 0.10);
-        glazed = mix(refracted * half(0.45), darkTint, half(0.60 - 0.10 * bevel));
-        alpha = half(0.92);
+        glazed = mix(refracted * half(0.55), darkTint, half(0.46 - 0.10 * bevel));
+        alpha = half(0.84);
+    } else if (tone < 4.5) {
+        // Panel: airy high-transparency liquid glass
+        half3 paperTop = half3(0.978, 0.960, 0.926);
+        half3 paperBot = half3(0.945, 0.920, 0.875);
+        half3 tint = mix(paperTop, paperBot, half(vGrad));
+        glazed = mix(refracted, tint, half(0.28 - 0.08 * bevel + 0.06 * pressAmount));
+        float topSheen = (1.0 - smoothstep(0.0, 0.22, vGrad)) * (1.0 - bevel * 0.4);
+        glazed += half3(0.055, 0.052, 0.048) * half(topSheen);
+        alpha = half(0.84);
+    } else {
+        // ChartPanel: clearer translucent glass keeping curve readability
+        half3 paperTop = half3(0.980, 0.962, 0.930);
+        half3 paperBot = half3(0.950, 0.926, 0.882);
+        half3 tint = mix(paperTop, paperBot, half(vGrad));
+        glazed = mix(refracted, tint, half(0.38 - 0.09 * bevel));
+        float topSheen = (1.0 - smoothstep(0.0, 0.18, vGrad)) * (1.0 - bevel * 0.4);
+        glazed += half3(0.05, 0.048, 0.044) * half(topSheen);
+        alpha = half(0.88);
     }
 
     float2 lightDir = normalize(float2(-0.52, -0.85));
     float topLight = pow(max(dot(-normal, lightDir), 0.0001), 2.2);
     float botBounce = pow(max(dot(normal, lightDir), 0.0001), 2.8) * 0.42;
-    float rimLine = smoothstep(-3.6, -0.4, dist);
+    float rimLine = smoothstep(-3.4, -0.4, dist);
     float innerRim = smoothstep(-rimWidth * 0.72, -1.5, dist) * (1.0 - smoothstep(-1.5, 0.0, dist));
 
-    half specStrength = (tone < 0.5) ? half(0.74) : half(0.50);
+    half specStrength = (tone < 0.5) ? half(0.74) : (isPanel ? half(0.64) : half(0.50));
     half3 specular = half3(1.0, 0.99, 0.96) * half((topLight * 0.85 + botBounce) * rimLine) * specStrength;
-    specular += half3(1.0, 0.99, 0.96) * half(topLight * innerRim * 0.24);
-
-    float sweepCoord = (fragCoord.x / max(resolution.x, 1.0)) * 0.78 + vGrad * 0.22;
-    float sheenCenter = sheenPhase * 2.2 - 0.6;
-    float sheenArg = (sweepCoord - sheenCenter) * 6.5;
-    float sheenBand = exp(-(sheenArg * sheenArg));
-    float sheenMask = smoothstep(0.0, 0.12, sheenPhase) * (1.0 - smoothstep(0.85, 1.0, sheenPhase));
-    half sheenBoost = half(sheenBand * sheenMask * (0.14 + 0.24 * rimLine));
-    glazed += half3(1.0, 0.99, 0.95) * sheenBoost;
+    specular += half3(1.0, 0.99, 0.96) * half(topLight * innerRim * (isPanel ? 0.18 : 0.24));
 
     float touchDist = length(fragCoord - touchPos);
     float maxRadius = max(resolution.x, resolution.y) * 0.75;
     float flareArg = touchDist / max(maxRadius * 0.45, 18.0);
     float flare = exp(-(flareArg * flareArg)) * pressAmount;
-    half flareGain = (tone < 0.5) ? half(0.28) : half(0.24);
+    half flareGain = (tone < 0.5 || isPanel) ? half(0.26) : half(0.24);
     glazed += half3(1.0, 0.99, 0.95) * half(flare) * flareGain;
 
     float outerStroke = smoothstep(-2.0, -0.4, dist);
-    if (tone < 0.5) {
-        half3 edgeShadow = half3(0.35, 0.32, 0.28);
-        glazed = mix(glazed, edgeShadow, half(outerStroke * (1.0 - topLight) * 0.22));
+    if (tone < 0.5 || isPanel) {
+        half3 edgeShadow = half3(0.34, 0.31, 0.27);
+        glazed = mix(glazed, edgeShadow, half(outerStroke * (1.0 - topLight) * 0.24));
     }
 
     half3 finalColor = clamp(glazed + specular, half3(0.0), half3(1.0));

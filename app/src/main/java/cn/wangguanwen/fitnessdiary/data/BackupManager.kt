@@ -18,10 +18,16 @@ import androidx.room.withTransaction
 
 data class RestoreRecord(val entry: DiaryEntry, val photos: List<RestorePhoto>)
 data class RestorePhoto(val id: String, val file: File, val position: Int)
-data class PendingRestore(val directory: File, val records: List<RestoreRecord>) {
+data class PendingRestore(
+    val directory: File,
+    val records: List<RestoreRecord>,
+    val cardioDates: List<String> = emptyList(),
+) {
     val photoCount get() = records.sumOf { it.photos.size }
     fun discard() { directory.deleteRecursively() }
 }
+
+data class ContentSnapshot(val isEmpty: Boolean, val fingerprint: String)
 
 class BackupManager(private val repository: DiaryRepository) {
     suspend fun export(uri: Uri) {
@@ -29,8 +35,20 @@ class BackupManager(private val repository: DiaryRepository) {
             ?: error("无法写入该位置，请重新选择")
     }
 
-    suspend fun exportTo(output: OutputStream) = repository.mutex.withLock {
+    suspend fun contentSnapshot(): ContentSnapshot = repository.mutex.withLock {
         val entries = repository.database.diaryDao().allEntries()
+        val cardioDates = repository.database.diaryDao().allCardioDates()
+        computeSnapshot(entries, cardioDates)
+    }
+
+    suspend fun exportTo(output: OutputStream) {
+        exportToWithFingerprint(output)
+    }
+
+    suspend fun exportToWithFingerprint(output: OutputStream): String = repository.mutex.withLock {
+        val entries = repository.database.diaryDao().allEntries()
+        val cardioDates = repository.database.diaryDao().allCardioDates()
+        val snapshot = computeSnapshot(entries, cardioDates)
         val records = JSONArray()
         entries.forEach { record ->
             val photos = JSONArray()
@@ -46,6 +64,7 @@ class BackupManager(private val repository: DiaryRepository) {
         }
         val manifest = JSONObject().put("format", FORMAT).put("version", 1)
             .put("createdAt", Instant.now().toString()).put("records", records)
+            .put("cardioDates", JSONArray(cardioDates))
         val manifestBytes = manifest.toString().toByteArray(Charsets.UTF_8)
         require(manifestBytes.size <= MAX_MANIFEST_BYTES) { "记录数量超出备份支持范围" }
         var totalBytes = manifestBytes.size.toLong()
@@ -63,6 +82,38 @@ class BackupManager(private val repository: DiaryRepository) {
                 zip.closeEntry()
             } }
         }
+        snapshot.fingerprint
+    }
+
+    private fun computeSnapshot(entries: List<EntryWithPhotos>, cardioDates: List<String>): ContentSnapshot {
+        if (entries.isEmpty() && cardioDates.isEmpty()) return ContentSnapshot(isEmpty = true, fingerprint = "")
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun feed(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            digest.update(bytes.size.toString().toByteArray(Charsets.UTF_8))
+            digest.update(':'.code.toByte())
+            digest.update(bytes)
+            digest.update('\n'.code.toByte())
+        }
+        entries.sortedBy { it.entry.date }.forEach { record ->
+            feed("E")
+            feed(record.entry.date)
+            feed(record.entry.weightHundredths?.toString() ?: "null")
+            feed(record.entry.note)
+            record.orderedPhotos.forEach { photo ->
+                val file = repository.photoFile(photo)
+                feed("P")
+                feed(photo.id)
+                feed(photo.fileName)
+                feed(photo.position.toString())
+                feed(if (file.isFile) file.length().toString() else "-1")
+            }
+        }
+        cardioDates.sorted().forEach { date ->
+            feed("C")
+            feed(date)
+        }
+        return ContentSnapshot(isEmpty = false, fingerprint = digest.digest().joinToString("") { "%02x".format(it) })
     }
 
     fun prepare(uri: Uri): PendingRestore = repository.context.contentResolver.openInputStream(uri)?.use { prepareFrom(it) }
@@ -74,6 +125,7 @@ class BackupManager(private val repository: DiaryRepository) {
             val archive = File(directory, "backup.zip")
             archive.outputStream().use { copyLimited(input, it, MAX_BACKUP_BYTES) }
             val records = mutableListOf<RestoreRecord>()
+            val cardioDates = mutableListOf<String>()
             ZipFile(archive).use { zip ->
                 val zipEntries = zip.entries().toList()
                 require(zipEntries.size <= 100_001) { "备份文件数量超出支持范围" }
@@ -127,9 +179,21 @@ class BackupManager(private val repository: DiaryRepository) {
                     require(weight != null || noteValue.isNotBlank() || photos.isNotEmpty()) { "备份包含空记录" }
                     records += RestoreRecord(DiaryEntry(date, weight, noteValue), photos)
                 }
+                if (manifest.has("cardioDates") && !manifest.isNull("cardioDates")) {
+                    val cardioArray = manifest.getJSONArray("cardioDates")
+                    require(cardioArray.length() <= 100_000) { "有氧记录数量超出备份支持范围" }
+                    val seenCardio = mutableSetOf<String>()
+                    for (index in 0 until cardioArray.length()) {
+                        val raw = cardioArray.get(index)
+                        require(raw is String && LocalDate.parse(raw).toString() == raw && seenCardio.add(raw)) {
+                            "备份有氧日期错误或重复"
+                        }
+                        cardioDates += raw
+                    }
+                }
                 require(expectedNames == names.toSet()) { "备份存在未登记的文件" }
             }
-            return PendingRestore(directory, records)
+            return PendingRestore(directory, records, cardioDates)
         } catch (error: Exception) {
             directory.deleteRecursively()
             throw error
@@ -151,7 +215,11 @@ class BackupManager(private val repository: DiaryRepository) {
             repository.database.withTransaction {
                 val dao = repository.database.diaryDao()
                 dao.removeAllEntries()
+                dao.removeAllCardioDays()
                 entities.forEach { (entry, photos) -> dao.upsertEntry(entry); dao.insertPhotos(photos) }
+                if (pending.cardioDates.isNotEmpty()) {
+                    dao.insertCardioDays(pending.cardioDates.map(::CardioDay))
+                }
             }
         } catch (error: Exception) {
             newFiles.forEach { it.delete() }

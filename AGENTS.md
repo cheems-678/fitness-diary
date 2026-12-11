@@ -2,7 +2,7 @@
 
 - 本仓库只保存可公开分享的 Android 应用源码、标准 Gradle Wrapper、许可与文档；应用资源按授权范围纳入。
 - `app/src/main` 是应用；`app/src/test` 是本地测试；`文档` 是用户、开发和发布说明；`文档/截图` 保存标为示例数据的真实界面预览。
-- 构建使用 JDK17、Android SDK36、Gradle8.13；保持最低Android8.0、Kotlin2.2.21、Room schema1及备份格式1，变更数据结构前须单独确认。
+- 构建使用 JDK17、Android SDK36、Gradle8.13；保持最低Android8.0、Kotlin2.2.21、Room schema2（含 schema1→2 无损迁移）及兼容备份格式1（含可选 `cardioDates` 字段），变更数据结构前须单独确认。
 - 代码默认中文文档，标识和固定文件名使用英文；修改后做必要构建和针对性验证，不跳过失败检查。
 - `.private`、`.env`、私钥、口令、token、本机配置、用户照片、数据库、备份ZIP及工具缓存不可提交；签名材料须在仓库外单独保管。
 - 官方APK只放GitHub Releases，使用固定资源名 `fitness-diary.apk` 提供最新版直链，附版本信息与SHA-256。

@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -59,6 +60,7 @@ import cn.wangguanwen.fitnessdiary.data.*
 import coil.compose.AsyncImage
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private val PagePadding = 20.dp
 private data class ScreenRoute(val page: Int, val draft: EditorDraft? = null)
@@ -77,11 +79,19 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
         var viewer by remember { mutableStateOf<ViewerRequest?>(null) }
         val snackbar = remember { SnackbarHostState() }
         var choosingDate by rememberSaveable { mutableStateOf(false) }
+        var choosingBackupTime by rememberSaveable { mutableStateOf(false) }
+        var enableAfterFolderPick by rememberSaveable { mutableStateOf(false) }
+        val autoBackup by model.autoBackupConfig.collectAsState()
         val editor = model.editor
         val route = ScreenRoute(if (editor == null) tab else 3, editor)
         val motionOffset = with(LocalDensity.current) { 8.dp.roundToPx() }
         val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(model::export) }
         val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::prepareRestore) }
+        val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val shouldEnable = enableAfterFolderPick
+            enableAfterFolderPick = false
+            uri?.let { model.selectAutoBackupFolder(it, enableAfterSelect = shouldEnable) }
+        }
         val photoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50), model::addPhotos)
 
         fun pickDate() { choosingDate = true }
@@ -158,7 +168,7 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
                                 modifier = Modifier.padding(end = 12.dp),
                             ) { Icon(Icons.Outlined.CalendarMonth, "选择日期补记", modifier = Modifier.size(20.dp)) }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper.copy(alpha = .58f)),
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper.copy(alpha = .42f)),
                     )
                 },
                 bottomBar = {
@@ -189,11 +199,11 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
                             transitionSpec = { (fadeIn(tween(220, 30, FastOutSlowInEasing)) + slideInVertically(tween(220, easing = FastOutSlowInEasing)) { motionOffset }) togetherWith fadeOut(tween(120)) },
                             label = "纸页内容过渡") { current ->
                         when (current.page) {
-                        3 -> current.draft?.let { draft -> EditorScreen(draft, model.editorError, model::updateWeight, model::updateNote,
+                        3 -> current.draft?.let { draft -> EditorScreen(draft, model.editorError, model::updateWeight, model::updateNote, model::updateCardio,
                             { photoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             model::removePhoto, { photos, index -> viewer = ViewerRequest(photos, index, draft.date) }) }
                         0 -> TrendScreen(
-                            records = model.records, days = days,
+                            records = model.records, cardioDates = model.cardioDates, days = days,
                             onDaysChange = { nextDays ->
                                 if (days != nextDays) {
                                     days = nextDays
@@ -203,20 +213,40 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
                             view = chart, onViewChange = { edit -> chart = edit(chart) }, scroll = trendScroll,
                             onExpand = { chartExpanded = true },
                             onRecord = { model.openEditor(LocalDate.now().toString()) },
+                            onPickDateToEdit = ::pickDate,
                         )
                         1 -> RecordsScreen(model.records, model::openEditor, { deleting = it }, { record, index ->
                             viewer = ViewerRequest(record.orderedPhotos.map { DraftPhoto(it.id, model.repository.photoFile(it)) }, index, record.entry.date)
                         }, model.repository::photoFile, ::pickDate)
-                        else -> SettingsScreen(model.records.size, model.records.sumOf { it.photos.size },
-                            { exportLauncher.launch("健身日记备份-${LocalDate.now()}.zip") },
-                            { restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) })
+                        else -> SettingsScreen(
+                            recordCount = model.records.size,
+                            photoCount = model.records.sumOf { it.photos.size },
+                            cardioCount = model.cardioDates.size,
+                            autoBackup = autoBackup,
+                            onExport = { exportLauncher.launch("健身日记备份-${LocalDate.now()}.zip") },
+                            onRestore = { restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
+                            onToggleAutoBackup = { turnOn ->
+                                if (turnOn && !autoBackup.hasFolder) {
+                                    enableAfterFolderPick = true
+                                    folderLauncher.launch(null)
+                                } else {
+                                    model.setAutoBackupEnabled(turnOn)
+                                }
+                            },
+                            onPickAutoBackupFolder = {
+                                enableAfterFolderPick = false
+                                folderLauncher.launch(null)
+                            },
+                            onPickAutoBackupTime = { choosingBackupTime = true },
+                            onRunAutoBackupNow = model::runAutoBackupNow,
+                        )
                         }
                         }
                     }
                 }
             }
             if (model.busy) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .20f)).clickable(enabled = true, onClick = {}), contentAlignment = Alignment.Center) {
-                Surface(modifier = Modifier.sketchBorder(), shape = SketchShape, color = Paper.copy(alpha = .82f)) {
+                LiquidGlassPanel(tone = GlassTone.ChartPanel, cornerRadius = 12.dp, elevated = true) {
                     Column(Modifier.padding(30.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
                         CircularProgressIndicator(); Text(model.busyLabel)
                     }
@@ -225,7 +255,7 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
             if (introVisible) LaunchIntro { introVisible = false }
         }
 
-        if (model.confirmClose) AlertDialog(onDismissRequest = model::keepEditing, shape = SketchShape, containerColor = Paper.copy(alpha = .85f),
+        if (model.confirmClose) AlertDialog(onDismissRequest = model::keepEditing, shape = PanelShape, containerColor = Paper.copy(alpha = .88f),
             title = { Text("保留这次修改？") }, text = { Text("这条记录还有未保存的内容。") },
             confirmButton = {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -238,7 +268,7 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
                 }
             })
 
-        deleting?.let { date -> AlertDialog(onDismissRequest = { deleting = null }, shape = SketchShape, containerColor = Paper.copy(alpha = .85f), title = { Text("删除这天的记录？") },
+        deleting?.let { date -> AlertDialog(onDismissRequest = { deleting = null }, shape = PanelShape, containerColor = Paper.copy(alpha = .88f), title = { Text("删除这天的记录？") },
             text = { Text("将删除 $date 的体重、感想和应用内照片，相册原图不受影响。") },
             confirmButton = {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -251,9 +281,9 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
                 }
             }) }
 
-        model.pendingRestore?.let { pending -> AlertDialog(onDismissRequest = { if (!model.busy) model.cancelRestore() }, shape = SketchShape, containerColor = Paper.copy(alpha = .85f),
+        model.pendingRestore?.let { pending -> AlertDialog(onDismissRequest = { if (!model.busy) model.cancelRestore() }, shape = PanelShape, containerColor = Paper.copy(alpha = .88f),
             title = { Text("恢复这个备份？") },
-            text = { Text("备份校验通过：${pending.records.size} 天记录、${pending.photoCount} 张照片。\n\n恢复将完整替换手机中现有的 ${model.records.size} 天记录。建议先导出当前备份。") },
+            text = { Text("备份校验通过：${pending.records.size} 天记录、${pending.photoCount} 张照片、${pending.cardioDates.size} 天有氧。\n\n恢复将完整替换手机中现有的 ${model.records.size} 天记录和 ${model.cardioDates.size} 天有氧。建议先导出当前备份。") },
             confirmButton = {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     LiquidGlassButton(onClick = model::restore, enabled = !model.busy, tone = GlassTone.Primary, compact = true) { Text("确认替换并恢复") }
@@ -267,14 +297,21 @@ fun DiaryApp(model: DiaryViewModel, playIntro: Boolean = false, requestChartLand
 
         viewer?.let { request -> PhotoViewer(request) { viewer = null } }
         if (choosingDate) SketchDatePicker(onDismiss = { choosingDate = false }) { date -> choosingDate = false; model.openEditor(date.toString()) }
+        if (choosingBackupTime) AutoBackupTimeDialog(
+            initialHour = autoBackup.hour,
+            initialMinute = autoBackup.minute,
+            onDismiss = { choosingBackupTime = false },
+            onConfirm = { h, m -> choosingBackupTime = false; model.setAutoBackupTime(h, m) },
+        )
     }
 }
 
 @Composable
 private fun TrendScreen(
-    records: List<EntryWithPhotos>, days: Int?, onDaysChange: (Int?) -> Unit,
+    records: List<EntryWithPhotos>, cardioDates: Set<String>, days: Int?, onDaysChange: (Int?) -> Unit,
     view: ChartView, onViewChange: ((ChartView) -> ChartView) -> Unit,
     scroll: LazyListState, onExpand: () -> Unit, onRecord: () -> Unit,
+    onPickDateToEdit: () -> Unit,
 ) {
     val today = LocalDate.now()
     val allWeights = remember(records, today) { records.weightEntries(null, today) }
@@ -326,6 +363,13 @@ private fun TrendScreen(
                 expanded = false, onExpand = onExpand, onOpenRecord = {})
         }
         item {
+            CardioCalendarSection(
+                cardioDates = cardioDates,
+                onPickDateToEdit = onPickDateToEdit,
+                today = today,
+            )
+        }
+        item {
             val hasToday = records.any { it.entry.date == today.toString() }
             LiquidGlassActionCard(onClick = onRecord) {
                 Icon(if (hasToday) Icons.Outlined.CheckCircle else Icons.Outlined.EditNote, null, tint = Ink, modifier = Modifier.size(28.dp))
@@ -350,7 +394,14 @@ private fun RecordsScreen(records: List<EntryWithPhotos>, onEdit: (String) -> Un
         itemsIndexed(records, key = { _, item -> item.entry.date }) { index, record ->
             val date = LocalDate.parse(record.entry.date)
             if (index == 0 || records[index - 1].entry.date.take(7) != record.entry.date.take(7)) {
-                Text("${date.year} 年 ${date.monthValue} 月", Modifier.padding(top = 12.dp, bottom = 12.dp).background(Paper.copy(alpha = .58f), SketchShape).padding(horizontal = 10.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = Muted)
+                LiquidGlassPanel(
+                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    tone = GlassTone.Panel,
+                    cornerRadius = 10.dp,
+                    refractionDp = 6.dp,
+                ) {
+                    Text("${date.year} 年 ${date.monthValue} 月", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), fontWeight = FontWeight.Bold, color = Muted)
+                }
             }
             SketchCard() {
                 Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -385,9 +436,9 @@ private fun RecordsScreen(records: List<EntryWithPhotos>, onEdit: (String) -> Un
 
 @Composable
 private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) -> Unit, onNote: (String) -> Unit,
-    onAddPhoto: () -> Unit, onRemovePhoto: (String) -> Unit, onViewPhoto: (List<DraftPhoto>, Int) -> Unit) {
+    onCardio: (Boolean) -> Unit, onAddPhoto: () -> Unit, onRemovePhoto: (String) -> Unit, onViewPhoto: (List<DraftPhoto>, Int) -> Unit) {
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(PagePadding), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        Surface(modifier = Modifier.sketchBorder(), color = Paper.copy(alpha = .56f), shape = SketchShape) {
+        LiquidGlassPanel(tone = GlassTone.Panel, cornerRadius = 10.dp, refractionDp = 7.dp) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.CalendarToday, null, tint = Ink, modifier = Modifier.size(18.dp))
                 Text(LocalDate.parse(draft.date).format(DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")), color = Ink, fontWeight = FontWeight.Medium)
@@ -395,23 +446,53 @@ private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) 
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeading("今日体重", "公斤 · 保留两位小数")
-            OutlinedTextField(value = draft.weight, onValueChange = onWeight, modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("例如 65.25") }, suffix = { Text("kg") }, singleLine = true,
-                textStyle = LocalTextStyle.current.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), colors = sketchFieldColors(), shape = SketchShape, isError = error != null)
+            LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.Panel, cornerRadius = 12.dp, refractionDp = 7.dp) {
+                OutlinedTextField(value = draft.weight, onValueChange = onWeight, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("例如 65.25") }, suffix = { Text("kg") }, singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), colors = sketchFieldColors(), shape = PanelShape, isError = error != null)
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionHeading("今日有氧", "随记录统一保存")
+            LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.Panel, cornerRadius = 12.dp, refractionDp = 8.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("今天是否完成有氧？", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiquidGlassChip(
+                            selected = draft.cardioDone,
+                            onClick = { onCardio(true) },
+                            label = "是",
+                            modifier = Modifier.width(64.dp).testTag("editor-cardio-yes"),
+                        )
+                        LiquidGlassChip(
+                            selected = !draft.cardioDone,
+                            onClick = { onCardio(false) },
+                            label = "否",
+                            modifier = Modifier.width(64.dp).testTag("editor-cardio-no"),
+                        )
+                    }
+                }
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SectionHeading("今日感想", "随便写一点，长短都可以")
-            OutlinedTextField(value = draft.note, onValueChange = onNote, modifier = Modifier.fillMaxWidth(), minLines = 5,
-                placeholder = { Text("今天的状态、训练后的感受，或想对自己说的话……") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), colors = sketchFieldColors(), shape = SketchShape)
+            LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.Panel, cornerRadius = 12.dp, refractionDp = 7.dp) {
+                OutlinedTextField(value = draft.note, onValueChange = onNote, modifier = Modifier.fillMaxWidth(), minLines = 5,
+                    placeholder = { Text("今天的状态、训练后的感受，或想对自己说的话……") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences), colors = sketchFieldColors(), shape = PanelShape)
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SectionHeading("身材照片", "${draft.photos.size} 张 · 仅保存在本机")
             draft.photos.chunked(3).forEachIndexed { rowIndex, row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEachIndexed { columnIndex, photo ->
-                        Box(Modifier.weight(1f).aspectRatio(.8f).clip(RoundedCornerShape(14.dp)).background(Paper.copy(alpha = .72f))) {
+                        Box(Modifier.weight(1f).aspectRatio(.8f).clip(RoundedCornerShape(12.dp)).background(Paper.copy(alpha = .72f))) {
                             AsyncImage(model = photo.file, contentDescription = "第 ${rowIndex * 3 + columnIndex + 1} 张照片，点击查看大图", contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize().clickable { onViewPhoto(draft.photos, rowIndex * 3 + columnIndex) })
                             LiquidGlassIconButton(
@@ -430,7 +511,7 @@ private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) 
             LiquidGlassButton(
                 onClick = onAddPhoto,
                 tone = GlassTone.Clear,
-                cornerRadius = 18.dp,
+                cornerRadius = 26.dp,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 Icon(Icons.Outlined.AddPhotoAlternate, null, modifier = Modifier.size(20.dp))
@@ -438,24 +519,46 @@ private fun EditorScreen(draft: EditorDraft, error: String?, onWeight: (String) 
                 Text("从相册添加照片")
             }
         }
-        error?.let { Text(it, Modifier.fillMaxWidth().background(Paper.copy(alpha = .82f), SketchShape).padding(10.dp), color = MaterialTheme.colorScheme.error) }
+        error?.let {
+            LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.ChartPanel, cornerRadius = 10.dp) {
+                Text(it, Modifier.fillMaxWidth().padding(12.dp), color = MaterialTheme.colorScheme.error)
+            }
+        }
         Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun SettingsScreen(recordCount: Int, photoCount: Int, onExport: () -> Unit, onRestore: () -> Unit) {
+private fun SettingsScreen(
+    recordCount: Int,
+    photoCount: Int,
+    cardioCount: Int,
+    autoBackup: AutoBackupConfig,
+    onExport: () -> Unit,
+    onRestore: () -> Unit,
+    onToggleAutoBackup: (Boolean) -> Unit,
+    onPickAutoBackupFolder: () -> Unit,
+    onPickAutoBackupTime: () -> Unit,
+    onRunAutoBackupNow: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(PagePadding), verticalArrangement = Arrangement.spacedBy(22.dp)) {
         SketchCard() {
             Row(Modifier.fillMaxWidth().padding(22.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.FavoriteBorder, null, tint = Ink, modifier = Modifier.size(30.dp))
-                Column { Text("属于你的健身日记", fontFamily = Handwriting, fontSize = 20.sp); Text("$recordCount 天记录  ·  $photoCount 张照片", color = Muted, fontSize = 13.sp) }
+                Column { Text("属于你的健身日记", fontFamily = Handwriting, fontSize = 20.sp); Text("$recordCount 天记录  ·  $photoCount 张照片  ·  $cardioCount 天有氧", color = Muted, fontSize = 13.sp) }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SectionHeading("备份与恢复", "文字、体重、照片一起保存")
             SettingsAction(Icons.Outlined.FileDownload, "导出完整备份", "保存为 ZIP 文件，换手机时可以恢复", onExport)
             SettingsAction(Icons.Outlined.Restore, "从备份恢复", "校验后确认，完整替换当前记录", onRestore)
+            AutoBackupCard(
+                config = autoBackup,
+                onToggle = onToggleAutoBackup,
+                onPickFolder = onPickAutoBackupFolder,
+                onPickTime = onPickAutoBackupTime,
+                onRunNow = onRunAutoBackupNow,
+            )
         }
         SketchCard() {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -465,8 +568,170 @@ private fun SettingsScreen(recordCount: Int, photoCount: Int, onExport: () -> Un
                 Text("换手机、卸载应用或清除应用数据前，请先导出备份，并保存到应用以外的位置。备份包含私人照片，请妥善保管。", color = Muted, fontSize = 13.sp, lineHeight = 21.sp)
             }
         }
-        Text("健身日记  ${BuildConfig.VERSION_NAME}\n慢慢记录，慢慢看见变化。", modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).background(Paper.copy(alpha = .60f), SketchShape).padding(12.dp), color = Muted, fontSize = 12.sp, lineHeight = 22.sp)
+        LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.Panel, cornerRadius = 12.dp, refractionDp = 8.dp) {
+            Text("健身日记  ${BuildConfig.VERSION_NAME}\n慢慢记录，慢慢看见变化。", modifier = Modifier.fillMaxWidth().padding(14.dp), color = Muted, fontSize = 12.sp, lineHeight = 22.sp)
+        }
     }
+}
+
+@Composable
+private fun AutoBackupCard(
+    config: AutoBackupConfig,
+    onToggle: (Boolean) -> Unit,
+    onPickFolder: () -> Unit,
+    onPickTime: () -> Unit,
+    onRunNow: () -> Unit,
+) {
+    SketchCard {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Outlined.Schedule, null, tint = Ink)
+                Column(Modifier.weight(1f)) {
+                    Text("每日自动备份", fontFamily = Handwriting, fontSize = 18.sp)
+                    Text(
+                        when {
+                            !config.enabled -> "已关闭 · 可定时替换保留最新 1 份备份"
+                            !config.hasFolder -> "已开启 · 请先选择备份文件夹"
+                            else -> "每天 ${config.formattedTime} 自动检查，有新改动才替换旧包"
+                        },
+                        fontSize = 12.sp,
+                        color = Muted,
+                    )
+                }
+                Switch(
+                    checked = config.enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("auto_backup_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Ink,
+                        uncheckedThumbColor = Ink,
+                        uncheckedTrackColor = Paper.copy(alpha = .72f),
+                        uncheckedBorderColor = Pencil,
+                    ),
+                )
+            }
+            HorizontalDivider(color = Paper)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("备份文件夹", fontSize = 13.sp, color = Muted)
+                    Text(
+                        if (config.hasFolder) config.folderLabel.ifBlank { "已选择文件夹" } else "未选择（请选或新建一个子文件夹）",
+                        fontSize = 13.sp,
+                        color = Ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                LiquidGlassButton(onClick = onPickFolder, tone = GlassTone.Clear, compact = true) {
+                    Text(if (config.hasFolder) "更换" else "选择", fontSize = 13.sp)
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("每日备份时间", fontSize = 13.sp, color = Muted)
+                    Text("每天 ${config.formattedTime}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                }
+                LiquidGlassButton(onClick = onPickTime, tone = GlassTone.Clear, compact = true) {
+                    Text("修改时间", fontSize = 13.sp)
+                }
+            }
+            if (config.lastStatus.isNotBlank()) {
+                Text(
+                    "上次状态：${config.lastStatus}",
+                    fontSize = 12.sp,
+                    color = if (config.lastError != null) MaterialTheme.colorScheme.error else Muted,
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "空库或无新记录时不替换旧包",
+                    fontSize = 11.sp,
+                    color = Muted,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                LiquidGlassButton(
+                    onClick = onRunNow,
+                    enabled = config.hasFolder,
+                    tone = GlassTone.Primary,
+                    compact = true,
+                ) { Text("立即备份一次", fontSize = 13.sp) }
+            }
+            Text(
+                "仅清理本应用生成的旧自动备份；若希望锁屏准点运行，建议在系统耗电管理中允许本应用后台运行，未触发时下次打开应用会自动补备。",
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+                color = Muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoBackupTimeDialog(
+    initialHour: Int,
+    initialMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit,
+) {
+    var hour by rememberSaveable { mutableIntStateOf(initialHour.coerceIn(0, 23)) }
+    var minute by rememberSaveable { mutableIntStateOf(initialMinute.coerceIn(0, 59)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = PanelShape,
+        containerColor = Paper.copy(alpha = .90f),
+        title = { Text("设置每日自动备份时间", fontFamily = Handwriting, fontSize = 22.sp) },
+        text = {
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassIconButton(onClick = { hour = (hour + 1) % 24 }, size = 40.dp) {
+                                Icon(Icons.Outlined.Add, "增加小时", modifier = Modifier.size(18.dp))
+                            }
+                            Text(String.format(Locale.US, "%02d", hour), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Ink)
+                            Text("时", fontSize = 12.sp, color = Muted)
+                            LiquidGlassIconButton(onClick = { hour = (hour + 23) % 24 }, size = 40.dp) {
+                                Icon(Icons.Outlined.Remove, "减少小时", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Text(" : ", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassIconButton(onClick = { minute = (minute + 1) % 60 }, size = 40.dp) {
+                                Icon(Icons.Outlined.Add, "增加分钟", modifier = Modifier.size(18.dp))
+                            }
+                            Text(String.format(Locale.US, "%02d", minute), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = Ink)
+                            Text("分", fontSize = 12.sp, color = Muted)
+                            LiquidGlassIconButton(onClick = { minute = (minute + 59) % 60 }, size = 40.dp) {
+                                Icon(Icons.Outlined.Remove, "减少分钟", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(21 to 0, 22 to 0, 23 to 0).forEach { (presetHour, presetMinute) ->
+                            val selected = hour == presetHour && minute == presetMinute
+                            LiquidGlassChip(
+                                selected = selected,
+                                onClick = { hour = presetHour; minute = presetMinute },
+                                label = String.format(Locale.US, "%02d:%02d", presetHour, presetMinute),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                LiquidGlassButton(onClick = { onConfirm(hour, minute) }, tone = GlassTone.Primary, compact = true) { Text("确定") }
+            }
+        },
+        dismissButton = {
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
+                LiquidGlassButton(onClick = onDismiss, tone = GlassTone.Clear, compact = true) { Text("取消") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -480,9 +745,11 @@ private fun SettingsAction(icon: ImageVector, title: String, subtitle: String, a
 
 @Composable
 private fun SectionHeading(title: String, subtitle: String) {
-    Row(Modifier.fillMaxWidth().background(Paper.copy(alpha = .54f), SketchShape).padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(title, fontSize = 20.sp, fontFamily = Handwriting)
-        Text(subtitle, fontSize = 11.sp, color = Muted)
+    LiquidGlassPanel(Modifier.fillMaxWidth(), tone = GlassTone.Panel, cornerRadius = 10.dp, refractionDp = 7.dp) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 20.sp, fontFamily = Handwriting)
+            Text(subtitle, fontSize = 11.sp, color = Muted)
+        }
     }
 }
 

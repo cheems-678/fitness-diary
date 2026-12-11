@@ -33,6 +33,7 @@ internal val Pencil = Color(0xFF777067)
 internal val Handwriting = FontFamily(Font(R.font.wenkai_regular))
 internal const val CardPaperOpacity = .49f
 internal const val ChartPaperOpacity = .62f
+internal val PanelShape = RoundedCornerShape(12.dp)
 
 /** A stable pencil outline: it never changes with recomposition or chart values. */
 private fun paperPath(size: Size, density: Float, inset: Float = 0f): Path {
@@ -77,20 +78,31 @@ internal fun SketchCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val paper = Brush.horizontalGradient(
-        0f to Paper.copy(alpha = (opacity + .14f).coerceAtMost(1f)),
-        .48f to Paper.copy(alpha = opacity),
-        1f to Paper.copy(alpha = opacity),
-    )
-    val frame = modifier.background(paper, SketchShape).sketchBorder()
-    if (onClick == null) Surface(frame, shape = SketchShape, color = Color.Transparent, contentColor = Ink) { Column(content = content) }
-    else Surface(onClick = onClick, modifier = frame, shape = SketchShape, color = Color.Transparent, contentColor = Ink) { Column(content = content) }
+    val tone = if (opacity >= .56f) GlassTone.ChartPanel else GlassTone.Panel
+    if (onClick == null) {
+        LiquidGlassPanel(
+            modifier = modifier.fillMaxWidth(),
+            tone = tone,
+            cornerRadius = 12.dp,
+            refractionDp = 9.dp,
+        ) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    } else {
+        LiquidGlassActionCard(onClick = onClick, modifier = modifier) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
 }
 
 @Composable
 internal fun sketchFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedContainerColor = Paper.copy(alpha = .64f), unfocusedContainerColor = Paper.copy(alpha = .56f),
-    errorContainerColor = Paper.copy(alpha = .68f), focusedBorderColor = Ink, unfocusedBorderColor = Pencil,
+    focusedContainerColor = Color.Transparent,
+    unfocusedContainerColor = Color.Transparent,
+    errorContainerColor = Color(0x1AB3261E),
+    focusedBorderColor = Ink.copy(alpha = .72f),
+    unfocusedBorderColor = Color.Transparent,
+    errorBorderColor = MaterialTheme.colorScheme.error,
 )
 
 @Composable

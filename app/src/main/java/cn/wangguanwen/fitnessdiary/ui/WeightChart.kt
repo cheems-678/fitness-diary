@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.*
@@ -33,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,7 @@ internal fun WeightChart(
     onExpand: () -> Unit,
     onOpenRecord: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     val data = remember(entries) { ChartData(entries) }
     val bounds = data.bounds
@@ -70,60 +73,129 @@ internal fun WeightChart(
     }
     var axesMenu by remember { mutableStateOf(false) }
 
-    Column(modifier.fillMaxWidth().background(Paper.copy(alpha = ChartPaperOpacity), SketchShape).sketchBorder()
-        .padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(selected?.let { "${it.date}  ${WeightFormat.display(it.weightHundredths!!)} kg" }
-                ?: "这个时段还没有体重记录", Modifier.weight(1f, fill = !expanded), color = Ink, fontSize = 13.sp,
-                maxLines = if (expanded) 1 else 2, overflow = TextOverflow.Ellipsis)
-            if (!expanded) {
-                LiquidGlassIconButton(onClick = onExpand, tone = GlassTone.Clear, size = 38.dp) {
-                    Icon(Icons.Outlined.Fullscreen, "展开大图", modifier = Modifier.size(20.dp))
-                }
-            } else if (selected != null) {
-                LiquidGlassButton(
-                    onClick = { onOpenRecord(selected.date) },
-                    tone = GlassTone.Primary,
-                    compact = true,
-                ) { Text("进入当日记录") }
-            }
-        }
-
-        if (viewport == null || bounds == null) {
-            Box(Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.height(TrendPlotHeight)),
-                contentAlignment = Alignment.Center) {
-                Text("记录体重后，这里会出现变化曲线", color = Muted, fontSize = 12.sp)
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    LiquidGlassButton(
-                        onClick = { axesMenu = true },
-                        tone = GlassTone.Clear,
-                        compact = true,
-                        modifier = Modifier.semantics {
-                            contentDescription = "缩放轴：${view.axes.label}"
-                        },
-                    ) { Text(view.axes.label) }
-                    DropdownMenu(expanded = axesMenu, onDismissRequest = { axesMenu = false }, containerColor = Paper) {
-                        ChartAxes.entries.forEach { axes ->
-                            DropdownMenuItem(text = { Text(axes.label) }, onClick = {
-                                onViewChange { it.copy(axes = axes) }
-                                axesMenu = false
-                            })
+    LiquidGlassPanel(
+        modifier = modifier.fillMaxWidth(),
+        tone = GlassTone.ChartPanel,
+        cornerRadius = if (expanded) 10.dp else 12.dp,
+        refractionDp = if (expanded) 7.dp else 8.dp,
+    ) {
+        if (expanded) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onBack != null) {
+                        LiquidGlassIconButton(onClick = onBack, tone = GlassTone.Clear, size = 28.dp) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", modifier = Modifier.size(16.dp))
                         }
                     }
+                    Text("体重曲线", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(
+                        selected?.let { "${it.date}  ${WeightFormat.display(it.weightHundredths!!)} kg" }
+                            ?: "这个时段还没有体重记录",
+                        Modifier.weight(1f),
+                        color = Ink,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (selected != null) {
+                        LiquidGlassButton(
+                            onClick = { onOpenRecord(selected.date) },
+                            tone = GlassTone.Primary,
+                            mini = true,
+                        ) { Text("进入当日记录") }
+                    }
+                    if (viewport != null && bounds != null) {
+                        Box {
+                            LiquidGlassButton(
+                                onClick = { axesMenu = true },
+                                tone = GlassTone.Clear,
+                                mini = true,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "缩放轴：${view.axes.label}"
+                                },
+                            ) { Text(view.axes.label) }
+                            DropdownMenu(expanded = axesMenu, onDismissRequest = { axesMenu = false }, containerColor = Paper) {
+                                ChartAxes.entries.forEach { axes ->
+                                    DropdownMenuItem(text = { Text(axes.label) }, onClick = {
+                                        onViewChange { it.copy(axes = axes) }
+                                        axesMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        LiquidGlassIconButton(
+                            onClick = { onViewChange { it.copy(viewport = null) } },
+                            tone = GlassTone.Clear,
+                            size = 28.dp,
+                        ) { Icon(Icons.Outlined.RestartAlt, "重置曲线", modifier = Modifier.size(16.dp)) }
+                    }
                 }
-                Spacer(Modifier.weight(1f))
-                LiquidGlassIconButton(
-                    onClick = { onViewChange { it.copy(viewport = null) } },
-                    tone = GlassTone.Clear,
-                    size = 38.dp,
-                ) { Icon(Icons.Outlined.RestartAlt, "重置曲线", modifier = Modifier.size(20.dp)) }
+                if (viewport == null || bounds == null) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("记录体重后，这里会出现变化曲线", color = Muted, fontSize = 12.sp)
+                    }
+                } else {
+                    ChartPlot(
+                        data, bounds, viewport, view.axes, view.selectedDate, expanded = true,
+                        onViewChange = onViewChange, onSelect = ::select, onOpenRecord = onOpenRecord,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
             }
-            ChartPlot(data, bounds, viewport, view.axes, view.selectedDate, expanded,
-                onViewChange = onViewChange, onSelect = ::select, onOpenRecord = onOpenRecord,
-                modifier = Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.height(TrendPlotHeight)))
+        } else {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(selected?.let { "${it.date}  ${WeightFormat.display(it.weightHundredths!!)} kg" }
+                        ?: "这个时段还没有体重记录", Modifier.weight(1f), color = Ink, fontSize = 13.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    LiquidGlassIconButton(onClick = onExpand, tone = GlassTone.Clear, size = 38.dp) {
+                        Icon(Icons.Outlined.Fullscreen, "展开大图", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                if (viewport == null || bounds == null) {
+                    Box(Modifier.fillMaxWidth().height(TrendPlotHeight), contentAlignment = Alignment.Center) {
+                        Text("记录体重后，这里会出现变化曲线", color = Muted, fontSize = 12.sp)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            LiquidGlassButton(
+                                onClick = { axesMenu = true },
+                                tone = GlassTone.Clear,
+                                compact = true,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "缩放轴：${view.axes.label}"
+                                },
+                            ) { Text(view.axes.label) }
+                            DropdownMenu(expanded = axesMenu, onDismissRequest = { axesMenu = false }, containerColor = Paper) {
+                                ChartAxes.entries.forEach { axes ->
+                                    DropdownMenuItem(text = { Text(axes.label) }, onClick = {
+                                        onViewChange { it.copy(axes = axes) }
+                                        axesMenu = false
+                                    })
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        LiquidGlassIconButton(
+                            onClick = { onViewChange { it.copy(viewport = null) } },
+                            tone = GlassTone.Clear,
+                            size = 38.dp,
+                        ) { Icon(Icons.Outlined.RestartAlt, "重置曲线", modifier = Modifier.size(20.dp)) }
+                    }
+                    ChartPlot(data, bounds, viewport, view.axes, view.selectedDate, expanded = false,
+                        onViewChange = onViewChange, onSelect = ::select, onOpenRecord = onOpenRecord,
+                        modifier = Modifier.fillMaxWidth().height(TrendPlotHeight))
+                }
+            }
         }
     }
 }

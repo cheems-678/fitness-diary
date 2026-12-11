@@ -142,8 +142,94 @@ class DiaryTest {
         val pending = backups.prepareFrom(ByteArrayInputStream(output.toByteArray()))
         assertEquals(0, pending.records.size)
         assertEquals(0, pending.photoCount)
+        assertTrue(pending.cardioDates.isEmpty())
         backups.restore(pending)
         assertTrue(database.diaryDao().allEntries().isEmpty())
+        assertTrue(database.diaryDao().allCardioDates().isEmpty())
+    }
+
+    @Test fun cardioToggleRejectsFutureDatesAndRoundTripsInBackup() = runBlocking {
+        val today = LocalDate.of(2026, 12, 9)
+        assertTrue(repository.toggleCardio("2026-12-09", today))
+        assertTrue(repository.toggleCardio("2026-12-05", today))
+        assertEquals(listOf("2026-12-05", "2026-12-09"), database.diaryDao().allCardioDates())
+        assertFalse(repository.toggleCardio("2026-12-05", today))
+        assertEquals(listOf("2026-12-09"), database.diaryDao().allCardioDates())
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { repository.toggleCardio("2026-12-10", today) }
+        }
+
+        repository.save("2026-12-09", 6525, "晨跑后称重", emptyList())
+        val output = ByteArrayOutputStream()
+        backups.exportTo(output)
+        repository.toggleCardio("2026-12-09", today)
+        repository.toggleCardio("2026-12-01", today)
+
+        val pending = backups.prepareFrom(ByteArrayInputStream(output.toByteArray()))
+        assertEquals(listOf("2026-12-09"), pending.cardioDates)
+        backups.restore(pending)
+        assertEquals(listOf("2026-12-09"), database.diaryDao().allCardioDates())
+        assertEquals(6525, database.diaryDao().allEntries().single().entry.weightHundredths)
+    }
+
+    @Test fun cardioOnlySaveDoesNotCreateBlankDiaryEntry() = runBlocking {
+        val today = LocalDate.of(2026, 12, 9)
+        repository.save("2026-12-09", null, "", emptyList(), cardioDone = true, today = today)
+        assertEquals(listOf("2026-12-09"), database.diaryDao().allCardioDates())
+        assertTrue(database.diaryDao().allEntries().isEmpty())
+
+        repository.save("2026-12-09", null, "", emptyList(), cardioDone = false, today = today)
+        assertTrue(database.diaryDao().allCardioDates().isEmpty())
+        assertTrue(database.diaryDao().allEntries().isEmpty())
+    }
+
+    @Test fun legacyBackupWithoutCardioDatesRestoresCleanly() = runBlocking {
+        repository.save("2026-11-20", 6525, "老版本记录", emptyList())
+        repository.toggleCardio("2026-11-20", LocalDate.of(2026, 11, 20))
+        val output = ByteArrayOutputStream()
+        backups.exportTo(output)
+        val legacyZip = rewriteZip(output.toByteArray()) { name, bytes ->
+            if (name == "manifest.json") {
+                JSONObject(String(bytes, Charsets.UTF_8)).apply { remove("cardioDates") }.toString().toByteArray()
+            } else bytes
+        }
+        val pending = backups.prepareFrom(ByteArrayInputStream(legacyZip))
+        assertEquals(1, pending.records.size)
+        assertTrue(pending.cardioDates.isEmpty())
+        backups.restore(pending)
+        assertEquals("老版本记录", database.diaryDao().allEntries().single().entry.note)
+        assertTrue(database.diaryDao().allCardioDates().isEmpty())
+    }
+
+    @Test fun migration1To2PreservesExistingEntriesAndAddsCardioTable() = runBlocking {
+        val dbFile = temporary.newFile("legacy-v1.db")
+        val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            sqlite.execSQL("CREATE TABLE `entries` (`date` TEXT NOT NULL, `weightHundredths` INTEGER, `note` TEXT NOT NULL, PRIMARY KEY(`date`))")
+            sqlite.execSQL("CREATE TABLE `photos` (`id` TEXT NOT NULL, `entryDate` TEXT NOT NULL, `fileName` TEXT NOT NULL, `position` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`entryDate`) REFERENCES `entries`(`date`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+            sqlite.execSQL("CREATE INDEX `index_photos_entryDate` ON `photos` (`entryDate`)")
+            sqlite.execSQL("CREATE UNIQUE INDEX `index_photos_fileName` ON `photos` (`fileName`)")
+            sqlite.execSQL("INSERT INTO `entries` (`date`, `weightHundredths`, `note`) VALUES ('2026-11-20', 6525, '旧版保留记录')")
+            sqlite.version = 1
+        } finally {
+            sqlite.close()
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val migrated = Room.databaseBuilder(context, DiaryDatabase::class.java, dbFile.absolutePath)
+            .addMigrations(DiaryDatabase.MIGRATION_1_2)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val entries = migrated.diaryDao().allEntries()
+            assertEquals(1, entries.size)
+            assertEquals("2026-11-20", entries.single().entry.date)
+            assertEquals(6525, entries.single().entry.weightHundredths)
+            assertEquals("旧版保留记录", entries.single().entry.note)
+            migrated.diaryDao().insertCardioDay(CardioDay("2026-11-20"))
+            assertEquals(listOf("2026-11-20"), migrated.diaryDao().allCardioDates())
+        } finally {
+            migrated.close()
+        }
     }
 
     private fun makePhoto(): File {

@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.time.LocalDate
 import java.util.UUID
 
 data class DraftPhoto(val id: String, val file: File)
@@ -16,6 +18,7 @@ class DiaryRepository(val context: Context, val database: DiaryDatabase) {
     private val draftDirectory = File(context.cacheDir, "draft-photos").apply { mkdirs() }
     internal val mutex = Mutex()
     val entries = database.diaryDao().observeEntries()
+    val cardioDates = database.diaryDao().observeCardioDates().map { it.toSet() }
 
     fun photoFile(photo: DiaryPhoto) = File(mediaDirectory, photo.fileName)
 
@@ -38,27 +41,51 @@ class DiaryRepository(val context: Context, val database: DiaryDatabase) {
         photos.filter { it.file.parentFile == draftDirectory }.forEach { it.file.delete() }
     }
 
-    suspend fun save(date: String, weight: Int?, note: String, photos: List<DraftPhoto>) = mutex.withLock {
-        require(java.time.LocalDate.parse(date).toString() == date) { "日期格式错误" }
+    suspend fun save(
+        date: String,
+        weight: Int?,
+        note: String,
+        photos: List<DraftPhoto>,
+        cardioDone: Boolean? = null,
+        today: LocalDate = LocalDate.now(),
+    ) = mutex.withLock {
+        val parsed = LocalDate.parse(date)
+        require(parsed.toString() == date) { "日期格式错误" }
         require(weight == null || weight > 0) { "体重必须大于零" }
-        require(weight != null || note.isNotBlank() || photos.isNotEmpty()) { "请填写体重、感想或添加照片" }
+        val hasEntryContent = weight != null || note.isNotBlank() || photos.isNotEmpty()
+        if (cardioDone == null) {
+            require(hasEntryContent) { "请填写体重、感想或添加照片" }
+        } else if (cardioDone) {
+            require(!parsed.isAfter(today)) { "不能提前记录未来的有氧" }
+        }
         require(photos.map { it.id }.distinct().size == photos.size) { "照片重复" }
         val newFiles = mutableListOf<File>()
         try {
-            val entities = photos.mapIndexed { index, photo ->
-                require(photo.file.isFile) { "照片文件不存在，请重新选择" }
-                val target = if (photo.file.parentFile == mediaDirectory) photo.file else {
-                    File(mediaDirectory, "${UUID.randomUUID()}.img").also {
-                        newFiles += it
-                        photo.file.copyTo(it)
+            val entities = if (hasEntryContent) {
+                photos.mapIndexed { index, photo ->
+                    require(photo.file.isFile) { "照片文件不存在，请重新选择" }
+                    val target = if (photo.file.parentFile == mediaDirectory) photo.file else {
+                        File(mediaDirectory, "${UUID.randomUUID()}.img").also {
+                            newFiles += it
+                            photo.file.copyTo(it)
+                        }
                     }
+                    DiaryPhoto(photo.id, date, target.name, index)
                 }
-                DiaryPhoto(photo.id, date, target.name, index)
-            }
+            } else emptyList()
             database.withTransaction {
-                database.diaryDao().upsertEntry(DiaryEntry(date, weight, note))
-                database.diaryDao().removePhotos(date)
-                database.diaryDao().insertPhotos(entities)
+                val dao = database.diaryDao()
+                if (hasEntryContent) {
+                    dao.upsertEntry(DiaryEntry(date, weight, note))
+                    dao.removePhotos(date)
+                    dao.insertPhotos(entities)
+                } else {
+                    dao.removeEntry(date)
+                }
+                if (cardioDone != null) {
+                    if (cardioDone) dao.insertCardioDay(CardioDay(date))
+                    else dao.removeCardioDay(date)
+                }
             }
         } catch (error: Exception) {
             newFiles.forEach { it.delete() }
@@ -71,6 +98,20 @@ class DiaryRepository(val context: Context, val database: DiaryDatabase) {
     suspend fun delete(date: String) = mutex.withLock {
         database.diaryDao().removeEntry(date)
         removeUnreferencedMedia()
+    }
+
+    suspend fun toggleCardio(date: String, today: LocalDate = LocalDate.now()): Boolean = mutex.withLock {
+        val parsed = LocalDate.parse(date)
+        require(parsed.toString() == date) { "日期格式错误" }
+        require(!parsed.isAfter(today)) { "不能提前记录未来的有氧" }
+        val dao = database.diaryDao()
+        if (date in dao.allCardioDates()) {
+            dao.removeCardioDay(date)
+            false
+        } else {
+            dao.insertCardioDay(CardioDay(date))
+            true
+        }
     }
 
     internal suspend fun removeUnreferencedMedia() {

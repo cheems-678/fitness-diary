@@ -1,6 +1,8 @@
 package cn.wangguanwen.fitnessdiary.data
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -25,6 +27,11 @@ data class DiaryPhoto(
     val position: Int,
 )
 
+@Entity(tableName = "cardio_days")
+data class CardioDay(
+    @PrimaryKey val date: String,
+)
+
 data class EntryWithPhotos(
     @Embedded val entry: DiaryEntry,
     @Relation(parentColumn = "date", entityColumn = "entryDate") val photos: List<DiaryPhoto>,
@@ -45,11 +52,37 @@ interface DiaryDao {
     @Query("DELETE FROM photos WHERE entryDate = :date") suspend fun removePhotos(date: String)
     @Query("DELETE FROM entries WHERE date = :date") suspend fun removeEntry(date: String)
     @Query("DELETE FROM entries") suspend fun removeAllEntries()
+
+    @Query("SELECT date FROM cardio_days ORDER BY date DESC")
+    fun observeCardioDates(): Flow<List<String>>
+
+    @Query("SELECT date FROM cardio_days ORDER BY date ASC")
+    suspend fun allCardioDates(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCardioDay(day: CardioDay)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCardioDays(days: List<CardioDay>)
+
+    @Query("DELETE FROM cardio_days WHERE date = :date")
+    suspend fun removeCardioDay(date: String)
+
+    @Query("DELETE FROM cardio_days")
+    suspend fun removeAllCardioDays()
 }
 
-@Database(entities = [DiaryEntry::class, DiaryPhoto::class], version = 1, exportSchema = false)
+@Database(entities = [DiaryEntry::class, DiaryPhoto::class, CardioDay::class], version = 2, exportSchema = false)
 abstract class DiaryDatabase : RoomDatabase() {
     abstract fun diaryDao(): DiaryDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `cardio_days` (`date` TEXT NOT NULL, PRIMARY KEY(`date`))")
+            }
+        }
+    }
 }
 
 object WeightFormat {
